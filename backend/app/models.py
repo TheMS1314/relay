@@ -34,6 +34,7 @@ class Destination(Base):
     name: Mapped[str] = mapped_column(String(160), nullable=False)
     endpoint_url: Mapped[str] = mapped_column(String(2048), nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="active", nullable=False)
+    simulator_mode: Mapped[str] = mapped_column(String(32), default="success", nullable=False)
     concurrency_limit: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
@@ -84,3 +85,12 @@ class DeliveryAttempt(Base):
     response_code: Mapped[int | None] = mapped_column(Integer)
     response_body_excerpt: Mapped[str | None] = mapped_column(Text)
     error_code: Mapped[str | None] = mapped_column(String(120))
+
+
+class DeadLetter(Base):
+    __tablename__ = "dead_letters"
+
+    id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=lambda: str(uuid4()))
+    delivery_id: Mapped[str] = mapped_column(ForeignKey("deliveries.id"), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)

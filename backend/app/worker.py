@@ -10,7 +10,7 @@ from sqlalchemy import select
 from .classification import classify_http_status
 from .config import settings
 from .db import SessionLocal
-from .models import Delivery, DeliveryAttempt, Destination, Event, OutboxMessage
+from .models import DeadLetter, Delivery, DeliveryAttempt, Destination, Event, OutboxMessage
 from .rabbit import ensure_destination_queue, open_connection
 
 MAX_ATTEMPTS = 5
@@ -74,6 +74,7 @@ async def deliver(message: aio_pika.abc.AbstractIncomingMessage) -> None:
             session.add(OutboxMessage(delivery_id=current.id, available_at=current.next_attempt_at))
         else:
             current.status = "failed"
+            session.add(DeadLetter(delivery_id=current.id, reason=error_code or f"HTTP {response_code}"))
         session.add(DeliveryAttempt(
             delivery_id=current.id,
             replay_generation=current.replay_generation,
