@@ -93,13 +93,17 @@ async def run() -> None:
     connection = await open_connection()
     channel = await connection.channel()
     await channel.set_qos(prefetch_count=20)
+    consumed_destinations: set[str] = set()
     try:
         while True:
             async with SessionLocal() as session:
                 destinations = (await session.scalars(select(Destination).where(Destination.status == "active"))).all()
             for destination in destinations:
+                if destination.id in consumed_destinations:
+                    continue
                 queue = await ensure_destination_queue(channel, destination.id)
                 await queue.consume(deliver, no_ack=False)
+                consumed_destinations.add(destination.id)
             await asyncio.sleep(5)
     finally:
         await connection.close()
