@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import desc, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -165,3 +166,6 @@ async def replay_event(event_id: str, session: AsyncSession = Depends(get_sessio
         session.add(OutboxMessage(delivery_id=delivery.id))
     await session.commit()
     return {"event_id": event_id, "replayed_deliveries": str(len(deliveries))}
+
+
+app.mount("/", StaticFiles(directory="backend/static", html=True), name="frontend")
