@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
 from fastapi.staticfiles import StaticFiles
@@ -79,27 +80,27 @@ async def list_destinations(session: AsyncSession = Depends(get_session)) -> lis
 
 
 @app.post("/v1/simulator/{destination_id}/mode", dependencies=[Depends(require_api_token)])
-async def set_simulator_mode(destination_id: str, request: SimulatorMode, session: AsyncSession = Depends(get_session)) -> dict[str, str]:
-    destination = await session.get(Destination, destination_id)
+async def set_simulator_mode(destination_id: UUID, request: SimulatorMode, session: AsyncSession = Depends(get_session)) -> dict[str, str]:
+    destination = await session.get(Destination, str(destination_id))
     if destination is None:
         raise HTTPException(status_code=404, detail="Destination not found")
     destination.simulator_mode = request.mode
     await session.commit()
-    return {"destination_id": destination_id, "mode": request.mode}
+    return {"destination_id": str(destination_id), "mode": request.mode}
 
 
 @app.post("/simulate/{destination_id}")
-async def simulate_destination(destination_id: str, session: AsyncSession = Depends(get_session)) -> dict[str, str]:
+async def simulate_destination(destination_id: UUID, session: AsyncSession = Depends(get_session)) -> dict[str, str]:
     import asyncio
 
-    destination = await session.get(Destination, destination_id)
+    destination = await session.get(Destination, str(destination_id))
     if destination is None:
         raise HTTPException(status_code=404, detail="Destination not found")
     if destination.simulator_mode == "slow":
         await asyncio.sleep(2.5)
     if destination.simulator_mode == "fail":
         raise HTTPException(status_code=503, detail="Simulator is failing on purpose")
-    return {"status": "ok", "destination_id": destination_id}
+    return {"status": "ok", "destination_id": str(destination_id)}
 
 
 @app.get("/v1/dead-letters", dependencies=[Depends(require_api_token)])
