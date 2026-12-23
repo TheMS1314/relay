@@ -1,11 +1,13 @@
-from fastapi import Depends, FastAPI, Header, HTTPException, status
-from sqlalchemy import select
+from datetime import datetime, timezone
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
+from sqlalchemy import desc, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .config import settings
 from .db import engine, get_session
-from .models import Base, Delivery, Destination, Event, OutboxMessage
+from .models import Base, Delivery, DeliveryAttempt, Destination, Event, OutboxMessage
 from .schemas import DestinationCreate, EventAccepted, EventCreate
 
 app = FastAPI(title="Relay API", version="0.1.0")
@@ -73,3 +75,63 @@ async def create_destination(request: DestinationCreate, session: AsyncSession =
 async def list_destinations(session: AsyncSession = Depends(get_session)) -> list[dict[str, str | int]]:
     destinations = (await session.scalars(select(Destination).order_by(Destination.created_at))).all()
     return [{"id": item.id, "name": item.name, "endpoint_url": item.endpoint_url, "status": item.status, "concurrency_limit": item.concurrency_limit} for item in destinations]
+
+
+@app.get("/v1/events", dependencies=[Depends(require_api_token)])
+async def list_events(
+    session: AsyncSession = Depends(get_session),
+    limit: int = Query(default=50, ge=1, le=200),
+    before: datetime | None = Query(default=None),
+) -> list[dict]:
+    query = select(Event).order_by(desc(Event.received_at)).limit(limit)
+    if before:
+        query = query.where(Event.received_at < before)
+    events = (await session.scalars(query)).all()
+    return [{
+        "id": item.id,
+        "source_id": item.source_id,
+        "provider_event_id": item.provider_event_id,
+        "event_type": item.event_type,
+        "payload": item.payload,
+        "received_at": item.received_at,
+    } for item in events]
+
+
+@app.get("/v1/events/{event_id}", dependencies=[Depends(require_api_token)])
+async def get_event(event_id: str, session: AsyncSession = Depends(get_session)) -> dict:
+    event = await session.get(Event, event_id)
+    if event is None:
+        raise HTTPException(status_code=404, detail="Event not found")
+    deliveries = (await session.scalars(select(Delivery).where(Delivery.event_id == event_id))).all()
+    attempts = (await session.scalars(
+        select(DeliveryAttempt).where(DeliveryAttempt.delivery_id.in_([item.id for item in deliveries]))
+    )).all() if deliveries else []
+    return {
+        "id": event.id,
+        "source_id": event.source_id,
+        "provider_event_id": event.provider_event_id,
+        "event_type": event.event_type,
+        "payload": event.payload,
+        "received_at": event.received_at,
+        "deliveries": [{"id": item.id, "destination_id": item.destination_id, "status": item.status, "attempt_count": item.attempt_count, "last_response_code": item.last_response_code, "last_error": item.last_error} for item in deliveries],
+        "attempts": [{"id": item.id, "delivery_id": item.delivery_id, "attempt_number": item.attempt_number, "outcome": item.outcome, "response_code": item.response_code, "error_code": item.error_code, "started_at": item.started_at, "finished_at": item.finished_at} for item in attempts],
+    }
+
+
+@app.post("/v1/events/{event_id}/replay", dependencies=[Depends(require_api_token)])
+async def replay_event(event_id: str, session: AsyncSession = Depends(get_session)) -> dict[str, str]:
+    event = await session.get(Event, event_id)
+    if event is None:
+        raise HTTPException(status_code=404, detail="Event not found")
+    deliveries = (await session.scalars(
+        select(Delivery).where(Delivery.event_id == event_id, Delivery.status.in_(["failed", "retrying"]))
+    )).all()
+    for delivery in deliveries:
+        delivery.replay_generation += 1
+        delivery.status = "pending"
+        delivery.attempt_count = 0
+        delivery.last_error = None
+        delivery.next_attempt_at = datetime.now(timezone.utc)
+        session.add(OutboxMessage(delivery_id=delivery.id))
+    await session.commit()
+    return {"event_id": event_id, "replayed_deliveries": str(len(deliveries))}
