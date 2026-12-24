@@ -1,31 +1,33 @@
 # AI work notes
 
-## Prompt that shaped the architecture
+## Direction that shaped the architecture
 
-The most important direction was to pause implementation and agree on a fault-tolerant HLD first. That led to PostgreSQL as the source of truth, a transactional outbox, RabbitMQ for delivery dispatch, independent destination queues, and at-least-once delivery with stable idempotency keys.
+> firstly instead of starting we will discuss architecture and its TRADEOFFS and all before starting whencwe agrree with our system high level design which can be fault tolerant as well scalable then it will be easy to implement and all as well will discuss our tech stacks as well.
 
-## A time the AI was wrong
+The user paused implementation until the guarantees and tradeoffs were explicit. That led to FastAPI, PostgreSQL as the event record, a transactional outbox, and independent RabbitMQ delivery queues.
 
-The first implementation started with a Node and SQLite prototype before the architecture discussion was complete. That was corrected by pausing implementation, comparing queue options, and moving the primary backend to FastAPI, PostgreSQL, RabbitMQ, SQLAlchemy, and Alembic.
+## A wrong result and how it was found
+
+> in where this stand 200% delivered make it look more formatted
+
+Dashboard feedback exposed an impossible delivery percentage. The counts were originally queried independently and could disagree during updates. The revision reads all delivery counts in one aggregate query, shows the numerator and denominator, and verifies that the rate stays within its physical bounds.
 
 ## A failed prompt and rewrite
 
-The early request to review the assignment was interpreted as permission to build immediately. The rewritten direction explicitly required architecture review, tradeoffs, invariants, acceptance tests, and deployment constraints before implementation.
+> review it, its my task and go through each and every instructions thoroughly.
 
-## Decision against an AI suggestion
+The assistant treated review as permission to start a Node and SQLite scaffold. The rewritten request in the first section called for an architecture discussion before implementation. The early scaffold was superseded by the agreed FastAPI and PostgreSQL stack.
 
-RabbitMQ was selected over Kafka for this assignment. Kafka is a strong future option for very high-volume event streaming, while RabbitMQ maps more directly to durable webhook jobs, acknowledgements, routing, and backpressure within the take-home scope.
+## A decision against the assistant's interpretation
 
-## Tools and models
+> diffenrt kinds of graphs not only menas bar, line and all even though that decision was good but from x and y parameters or variables means diff kinds of plots btw diff quantities which provide diff insights
 
-- Codex for architecture, implementation, tests, documentation, and browser verification
-- Excalidraw for the HLD
-- FastAPI, SQLAlchemy, Alembic, asyncpg, aio-pika, PostgreSQL, RabbitMQ, and Docker
+The assistant initially changed the appearance of a single metric. The user kept the chart styles and asked for measures and dimensions that answer operational questions. The chart can now compare traffic and outcomes by time, event type, or destination.
 
-## Rules and setup used
+## Rules, tools, and models
 
-The project followed the approved HLD and LLD, with system invariants, transactional outbox rules, explicit retry classification, lease recovery, dead-letter routing, and acceptance smoke tests.
+The user directed the work with **Design → Validate → Implement → Test → Iterate**, including acceptance checks before deployment. Codex session metadata lists GPT‑6.2 Sol and GPT‑6.3 Astra. Excalidraw was used to discuss the architecture. GitHub records the implementation history, and Railway hosts the API and worker with PostgreSQL and RabbitMQ. Pytest and isolated Chrome runs cover reliability and dashboard behavior.
 
-## Paxel note
+## Paxel opt-out
 
-Paxel was not run during this session. The raw AI session exports should be copied into `/ai/sessions` before submission if the required privacy review and upload decision are approved.
+Paxel was not run. The brief permits the raw sessions as an alternative, and this submission avoids sending project session excerpts to an additional provider. There is no Paxel report finding to dispute. The conversation exports are in [sessions](sessions/README.md).

@@ -1,34 +1,24 @@
 # Submission checklist
 
-## Complete
+Source: [Take-home: the missing events](https://claude.ai/artifact/8h7M1G2kfbnVE1h3EXoQvF#6daf34a3-1c42). The brief asks for submission within five days of receipt and a live deployment for 14 days.
 
-- [x] FastAPI service with durable PostgreSQL ingestion
-- [x] Transactional outbox and RabbitMQ publisher
-- [x] Delivery workers with manual acknowledgement
-- [x] Retry, replay, dead-letter, and lease recovery flows
-- [x] Destination simulator with success, failure, and slow modes
-- [x] Operations dashboard with charts, filters, event detail, and dead-letter views
-- [x] `PRODUCT.md`
-- [x] `ARCHITECTURE.md`
-- [x] `LLD.md`
-- [x] `README.md`
-- [x] Docker Compose and production-shaped service containers
-- [x] Acceptance smoke test
-- [x] Stress verification at 200 events
-- [x] Real commit history pushed to GitHub
+| Brief requirement | Evidence |
+| --- | --- |
+| Accepted events survive interruptions | Transactional ingestion, deduplication, and outbox. Verified that an event accepted with workers stopped survived an API restart and delivered when workers started. |
+| Short outages recover automatically | The acceptance test forces a 503, restores the simulator, and requires automatic delivery on a later attempt. |
+| Terminal failures need attention | Overview incident banner, Dead letters queue, and five-attempt acceptance case. |
+| Inspect the event and every delivery attempt | Events explorer, named destinations, per-attempt HTTP results and response excerpts, and original JSON payload. |
+| Recover one or many | Individual replay and bulk replay API. The acceptance test checks both and verifies that historical attempts remain after recovery. |
+| Independent receiving apps | Two simulators, one healthy and one failing or slow. Acceptance verifies that the healthy receiver completes while the other retries or responds slowly. |
+| Self-serve sample, success, failure, slow response | Send sample event and destination simulator controls in the live dashboard. |
+| One additional feature and research | Insights panel and alternatives in [PRODUCT.md](PRODUCT.md). |
+| Short product and architecture documents | [PRODUCT.md](PRODUCT.md) and [ARCHITECTURE.md](ARCHITECTURE.md). |
+| Code, setup, environment variables, known problems | [README.md](README.md), [architecture](ARCHITECTURE.md), and [acceptance script](scripts/acceptance_smoke.py). |
+| Real commit history | The working history is on the default branch of the GitHub repository. |
+| Laptop and phone usability | Fresh Chrome sessions checked the deployed product at 1440 px and 390 px with keyboard, hover, and touch. |
+| AI sessions and notes | [Session exports](ai/sessions/README.md) and [PROMPTS.md](ai/PROMPTS.md). The permitted Paxel opt-out is documented. |
+| Demo video, no more than five minutes | [Recorded demonstration](demo/relay-demo.webm). |
+| Hours spent | Approximately 7 hours, as reported by the author. |
+| Hosted release and reviewer login | [Live dashboard](https://ms-relay.up.railway.app/). Share the dashboard password in the private evaluator reply. |
 
-## Before final submission
-
-- [ ] Choose a production host and configure managed PostgreSQL and RabbitMQ
-- [ ] Set production API secrets and disable private destination URLs
-- [ ] Check background worker and scheduler limits on the selected host
-- [ ] Verify the deployed URL in a private browser window
-- [ ] Export the raw Codex sessions into `/ai/sessions`
-- [ ] Decide whether to run Paxel and add `/ai/paxel-report.pdf` or document the opt-out in `PROMPTS.md`
-- [ ] Record the five-minute demo using `DEMO.md`
-- [ ] Add final hours spent and deployed links to the submission response
-
-## Known local limitations
-
-- The local workspace contains stress-test history in PostgreSQL. A production deployment should start with a clean database or a deliberate demo seed.
-- Docker image builds require a working Docker BuildKit installation. The application and Compose configuration validate locally.
+Before sending, check that an unauthenticated reviewer can open the repository and download the demo after making the repo public. Confirm Railway credit and keep the API, worker, PostgreSQL, and RabbitMQ available for the required 14 days. No external submission has been sent.

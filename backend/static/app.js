@@ -22,12 +22,15 @@ async function signOut() {
   }
 }
 const formatDate = (value) => new Date(value).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-let events = [];
 let destinations = [];
 let details = [];
 let destinationHealth = [];
 let deadLetters = [];
+const EVENT_PAGE_SIZE = 50;
+const eventPage = '/v1/events?include_deliveries=true&limit=' + EVENT_PAGE_SIZE;
 let eventCursor = null;
+let retainedHistory = false;
+let loadingEvents = false;
 let hasMoreEvents = false;
 let systemSummary = null;
 
@@ -253,15 +256,24 @@ function renderDestinations() { $('#destination-cards').innerHTML = destinations
 async function refresh() {
   if ($('#view-overview').classList.contains('active')) refreshInsights();
   try {
-    const [summary, rawEvents, rawDestinations, rawHealth, rawDeadLetters] = await Promise.all([api('/v1/summary'), api('/v1/events?limit=100'), api('/v1/destinations'), api('/v1/destinations/health'), api('/v1/dead-letters')]);
-    events = rawEvents; eventCursor = rawEvents.length ? rawEvents[rawEvents.length - 1].received_at : null; hasMoreEvents = rawEvents.length === 100; destinations = rawDestinations; destinationHealth = rawHealth; details = await Promise.all(events.slice(0, 40).map((event) => api(`/v1/events/${escapeHtml(event.id)}`)));
+    const [summary, rawEvents, rawDestinations, rawHealth, rawDeadLetters] = await Promise.all([api('/v1/summary'), api(eventPage), api('/v1/destinations'), api('/v1/destinations/health'), api('/v1/dead-letters')]);
+    if (retainedHistory) {
+      const latestIds = new Set(rawEvents.map(({ id }) => id));
+      details = [...rawEvents, ...details.filter(({ id }) => !latestIds.has(id))];
+    } else {
+      updateEventPage(rawEvents);
+      details = rawEvents;
+    }
+    destinations = rawDestinations;
+    destinationHealth = rawHealth;
     renderStats(summary); renderIncident(summary); renderSettings();
     renderHealth(summary);
     systemSummary = summary;
-    renderSystem(); $('#recent-events').innerHTML = eventRows(details.slice(0, 8)); $('#all-events').innerHTML = eventRows(details); $('#load-more-events').textContent = hasMoreEvents ? 'Load more events' : 'All events loaded'; renderDestinations();
+    renderSystem(); $('#recent-events').innerHTML = eventRows(rawEvents.slice(0, 8)); renderDestinations();
     deadLetters = rawDeadLetters; $('#dead-count').textContent = deadLetters.length; renderDeadLetters();
     $('#last-updated').textContent = `Synced ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
     populateFilters();
+    renderFilteredEvents();
   } catch (error) {
     showToast(`Dashboard refresh failed: ${error.message}`);
     $('#last-updated').textContent = 'Sync failed';
@@ -332,10 +344,59 @@ function renderDeadLetters() {
   const grouped = items.reduce((acc, letter) => { acc[letter.reason] = (acc[letter.reason] || 0) + 1; return acc; }, Object.create(null)); $('#dead-summary').innerHTML = Object.entries(grouped).map(([reason, count]) => `<div class="recovery-chip"><b>${count}</b><span>${escapeHtml(reason)}</span></div>`).join('') || '<div class="recovery-chip empty">No unresolved failures</div>'; $('#dead-letters-list').innerHTML = items.length ? items.map((letter) => `<div class="dead-row"><div><code>${escapeHtml(letter.delivery_id)}</code><small>${escapeHtml(letter.destination_id || 'Unknown destination')} · ${formatDate(letter.created_at)}</small></div><span class="bad">${escapeHtml(letter.reason)}</span><button class="secondary compact" data-action="replay-dead" data-id="${escapeHtml(letter.id)}">Replay</button></div>`).join('') : '<div class="event-row">No matching dead letters.</div>'; }
 async function replayDead(id) { await api(`/v1/dead-letters/${id}/replay`, { method: 'POST' }); showToast('Dead letter replay queued'); await refresh(); }
 async function replayVisibleDead() { const visible = [...document.querySelectorAll('.dead-row button')]; if (!visible.length) return showToast('No dead letters to replay'); for (const button of visible) await replayDead(button.dataset.id); }
-function populateFilters() { const sources = [...new Set(events.map((event) => event.source_id))]; const types = [...new Set(events.map((event) => event.event_type))]; $('#source-filter').innerHTML = '<option value="">All sources</option>' + sources.map((source) => `<option>${escapeHtml(source)}</option>`).join(''); $('#type-filter').innerHTML = '<option value="">All event types</option>' + types.map((type) => `<option>${escapeHtml(type)}</option>`).join(''); }
-async function loadMoreEvents() { if (!eventCursor || !hasMoreEvents) return; const next = await api(`/v1/events?limit=100&before=${encodeURIComponent(eventCursor)}`); if (!next.length) { hasMoreEvents = false; $('#load-more-events').textContent = 'All events loaded'; return; } const nextDetails = await Promise.all(next.slice(0, 40).map((event) => api(`/v1/events/${escapeHtml(event.id)}`))); events = events.concat(next); details = details.concat(nextDetails); eventCursor = next[next.length - 1].received_at; hasMoreEvents = next.length === 100; $('#all-events').innerHTML = eventRows(details); $('#load-more-events').textContent = hasMoreEvents ? 'Load more events' : 'All events loaded'; populateFilters(); }
+function populateFilters() {
+  for (const [selector, key, label] of [
+    ['#source-filter', 'source_id', 'All sources'],
+    ['#type-filter', 'event_type', 'All event types'],
+  ]) {
+    const select = $(selector);
+    const current = select.value;
+    const values = [...new Set(details.map((event) => event[key]))];
+    select.replaceChildren(new Option(label, ''), ...values.map((value) => new Option(value, value)));
+    select.value = values.includes(current) ? current : '';
+  }
+}
+
+function updateEventPage(items) {
+  hasMoreEvents = items.length === EVENT_PAGE_SIZE;
+  if (items.length) eventCursor = items.at(-1);
+}
+
+function renderFilteredEvents() {
+  const query = $('#event-search').value.trim().toLowerCase();
+  const source = $('#source-filter').value;
+  const type = $('#type-filter').value;
+  const items = details.filter((event) =>
+    (!query || event.id.toLowerCase().includes(query) || event.provider_event_id.toLowerCase().includes(query)) &&
+    (!source || event.source_id === source) && (!type || event.event_type === type));
+  const empty = query || source || type ? 'No loaded events match these filters.' : undefined;
+  $('#all-events').innerHTML = eventRows(items, empty);
+  const button = $('#load-more-events');
+  button.disabled = loadingEvents || !hasMoreEvents;
+  button.textContent = loadingEvents ? 'Loading…' : hasMoreEvents ? 'Load more events' : 'All events loaded';
+}
+
+async function loadMoreEvents() {
+  if (!eventCursor || !hasMoreEvents || loadingEvents) return;
+  retainedHistory = true;
+  loadingEvents = true;
+  renderFilteredEvents();
+  try {
+    const cursor = new URLSearchParams({ before: eventCursor.received_at, before_id: eventCursor.id });
+    const next = await api(eventPage + '&' + cursor);
+    updateEventPage(next);
+    const loaded = new Set(details.map(({ id }) => id));
+    details = [...details, ...next.filter(({ id }) => !loaded.has(id))];
+    populateFilters();
+  } catch (error) {
+    showToast('Could not load more events: ' + error.message);
+  } finally {
+    loadingEvents = false;
+    renderFilteredEvents();
+  }
+}
 async function send() { await api('/v1/events', { method: 'POST', body: JSON.stringify({ source_id: 'checkout-web', provider_event_id: `demo-${Date.now()}`, event_type: 'order.paid', payload: { order_id: `ord_${Math.random().toString(36).slice(2, 8)}`, amount: 12900, currency: 'usd' } }) }); showToast('Event accepted'); refresh(); }
-async function openEvent(id) { const event = await api(`/v1/events/${id}`); const attempts = [...event.attempts].sort((a, b) => new Date(a.started_at) - new Date(b.started_at)); const attemptRows = attempts.length ? attempts.map((attempt) => `<div class="timeline-row"><span class="timeline-dot ${attempt.outcome === 'delivered' ? 'ok' : attempt.outcome === 'failed' ? 'bad' : 'wait'}"></span><div><b>Attempt ${attempt.attempt_number}</b><small>${escapeHtml(attempt.outcome || 'processed')}${attempt.response_code ? ` · HTTP ${attempt.response_code}` : ''}${attempt.error_code ? ` · ${escapeHtml(attempt.error_code)}` : ''}</small></div><time>${formatDate(attempt.started_at)}</time></div>`).join('') : '<div class="empty-detail">No delivery attempts recorded yet.</div>'; const deliveryRows = event.deliveries.map((delivery) => `<div class="attempt"><div class="attempt-head"><b>${escapeHtml(delivery.destination_id)}</b><span class="pill ${delivery.status === 'delivered' ? 'ok' : delivery.status === 'failed' ? 'bad' : 'wait'}">${escapeHtml(delivery.status)}</span></div><small>${delivery.attempt_count} attempts${delivery.last_response_code ? ` · HTTP ${delivery.last_response_code}` : ''}</small>${delivery.last_error ? `<p class="error-copy">${escapeHtml(delivery.last_error)}</p>` : ''}</div>`).join(''); $('#detail').innerHTML = `<p class="eyebrow">EVENT DETAIL</p><h2>${escapeHtml(event.event_type)}</h2><p class="event-meta">${escapeHtml(event.id)} · ${formatDate(event.received_at)} · ${escapeHtml(event.source_id)}</p><div class="detail-actions"><button class="secondary" data-action="copy-id" data-id="${escapeHtml(event.id)}">Copy event ID</button><button class="primary compact" data-action="replay" data-id="${escapeHtml(event.id)}">Replay unfinished</button></div><p class="eyebrow section-label">DELIVERIES</p>${deliveryRows}<p class="eyebrow section-label">ATTEMPT TIMELINE</p><div class="timeline">${attemptRows}</div><p class="eyebrow section-label">PAYLOAD</p><pre class="payload">${escapeHtml(JSON.stringify(event.payload, null, 2))}</pre>`; $('#drawer').classList.add('open'); }
+async function openEvent(id) { const event = await api(`/v1/events/${id}`); const destinationName = (id) => destinations.find((item) => item.id === id)?.name ?? id; const deliveriesById = new Map(event.deliveries.map((delivery) => [delivery.id, delivery])); const attempts = [...event.attempts].sort((a, b) => new Date(a.started_at) - new Date(b.started_at)); const attemptRows = attempts.length ? attempts.map((attempt) => `<div class="timeline-row"><span class="timeline-dot ${attempt.outcome === 'delivered' ? 'ok' : attempt.outcome === 'failed' ? 'bad' : 'wait'}"></span><div><b>${escapeHtml(destinationName(deliveriesById.get(attempt.delivery_id)?.destination_id))} · Attempt ${attempt.attempt_number}</b><small>${escapeHtml(attempt.outcome || 'processed')}${attempt.response_code ? ` · HTTP ${attempt.response_code}` : ''}${attempt.error_code ? ` · ${escapeHtml(attempt.error_code)}` : ''}</small>${attempt.response_body_excerpt ? `<details class="attempt-response"><summary>Response excerpt</summary><pre class="payload">${escapeHtml(attempt.response_body_excerpt)}</pre></details>` : ""}</div><time>${formatDate(attempt.started_at)}</time></div>`).join('') : '<div class="empty-detail">No delivery attempts recorded yet.</div>'; const deliveryRows = event.deliveries.map((delivery) => `<div class="attempt"><div class="attempt-head"><b>${escapeHtml(destinationName(delivery.destination_id))}</b><span class="pill ${delivery.status === 'delivered' ? 'ok' : delivery.status === 'failed' ? 'bad' : 'wait'}">${escapeHtml(delivery.status)}</span></div><small>${delivery.attempt_count} attempts${delivery.last_response_code ? ` · HTTP ${delivery.last_response_code}` : ''}</small>${delivery.last_error ? `<p class="error-copy">${escapeHtml(delivery.last_error)}</p>` : ''}</div>`).join(''); $('#detail').innerHTML = `<p class="eyebrow">EVENT DETAIL</p><h2>${escapeHtml(event.event_type)}</h2><p class="event-meta">${escapeHtml(event.id)} · ${formatDate(event.received_at)} · ${escapeHtml(event.source_id)}</p><div class="detail-actions"><button class="secondary" data-action="copy-id" data-id="${escapeHtml(event.id)}">Copy event ID</button><button class="primary compact" data-action="replay" data-id="${escapeHtml(event.id)}">Replay unfinished</button></div><p class="eyebrow section-label">DELIVERIES</p>${deliveryRows}<p class="eyebrow section-label">ATTEMPT TIMELINE</p><div class="timeline">${attemptRows}</div><p class="eyebrow section-label">PAYLOAD</p><pre class="payload">${escapeHtml(JSON.stringify(event.payload, null, 2))}</pre>`; $('#drawer').classList.add('open'); }
 async function copyValue(value) { await navigator.clipboard.writeText(value); showToast('Copied to clipboard'); }
 async function replay(id) { await api(`/v1/events/${id}/replay`, { method: 'POST' }); showToast('Replay queued'); await refresh(); openEvent(id); }
 async function setMode(id, mode) { await api(`/v1/simulator/${id}/mode`, { method: 'POST', body: JSON.stringify({ mode }) }); showToast('Receiver behavior updated'); refresh(); }
@@ -373,4 +434,11 @@ $('#destination-cards').addEventListener('change', async (event) => {
 });
 $('#sign-out').onclick = signOut;
 
-document.querySelectorAll('.nav').forEach((item) => item.addEventListener('click', (event) => { event.preventDefault(); showView(item.dataset.view); })); document.querySelectorAll('[data-view="events"]').forEach((item) => item.addEventListener('click', () => showView('events'))); $('#send').onclick = send; $('#send-events').onclick = send; $('#manual-refresh').onclick = refresh; $('#load-more-events').onclick = loadMoreEvents; $('#system-refresh').onclick = runSystemRefresh; $('#volume-group').onchange = changeInsightGroup; $('#volume-metric').onchange = () => { describeChart(); renderVolume(); }; $('#volume-style').onchange = () => { timeChartStyle = $('#volume-style').value; renderVolume(); }; describeChart(); $('#replay-all-dead').onclick = replayVisibleDead; $('#clear-dead-filters').onclick = () => { $('#dead-search').value = ''; renderDeadLetters(); }; $('#dead-search').addEventListener('input', renderDeadLetters); $('#close-drawer').onclick = () => $('#drawer').classList.remove('open'); $('#clear-filters').onclick = () => { $('#event-search').value = ''; $('#source-filter').value = ''; $('#type-filter').value = ''; $('#all-events').innerHTML = eventRows(details); $('#load-more-events').textContent = hasMoreEvents ? 'Load more events' : 'All events loaded'; }; ['event-search', 'source-filter', 'type-filter'].forEach((id) => $(`#${id}`).addEventListener('input', () => { const query = $('#event-search').value.toLowerCase(); const source = $('#source-filter').value; const type = $('#type-filter').value; $('#all-events').innerHTML = eventRows(details.filter((event) => (!query || event.id.toLowerCase().includes(query) || event.provider_event_id.toLowerCase().includes(query)) && (!source || event.source_id === source) && (!type || event.event_type === type))); })); window.addEventListener('hashchange', () => { const target = location.hash.slice(1); if (['overview','events','destinations','dead-letters','system','settings'].includes(target)) showView(target); }); const initialView = location.hash.slice(1); if (['overview','events','destinations','dead-letters','system','settings'].includes(initialView)) showView(initialView); refresh(); runSystemRefresh(); setInterval(refresh, 5000);
+document.querySelectorAll('.nav').forEach((item) => item.addEventListener('click', (event) => { event.preventDefault(); showView(item.dataset.view); })); document.querySelectorAll('[data-view="events"]').forEach((item) => item.addEventListener('click', () => showView('events'))); $('#send').onclick = send; $('#send-events').onclick = send; $('#manual-refresh').onclick = refresh; $('#load-more-events').onclick = loadMoreEvents; $('#system-refresh').onclick = runSystemRefresh; $('#volume-group').onchange = changeInsightGroup; $('#volume-metric').onchange = () => { describeChart(); renderVolume(); }; $('#volume-style').onchange = () => { timeChartStyle = $('#volume-style').value; renderVolume(); }; describeChart(); $('#replay-all-dead').onclick = replayVisibleDead; $('#clear-dead-filters').onclick = () => { $('#dead-search').value = ''; renderDeadLetters(); }; $('#dead-search').addEventListener('input', renderDeadLetters); $('#close-drawer').onclick = () => $('#drawer').classList.remove('open'); $('#clear-filters').onclick = () => {
+  for (const id of ['event-search', 'source-filter', 'type-filter']) $('#' + id).value = '';
+  renderFilteredEvents();
+};
+for (const id of ['event-search', 'source-filter', 'type-filter']) {
+  $('#' + id).addEventListener('input', renderFilteredEvents);
+}
+window.addEventListener('hashchange', () => { const target = location.hash.slice(1); if (['overview','events','destinations','dead-letters','system','settings'].includes(target)) showView(target); }); const initialView = location.hash.slice(1); if (['overview','events','destinations','dead-letters','system','settings'].includes(initialView)) showView(initialView); refresh(); runSystemRefresh(); setInterval(refresh, 5000);

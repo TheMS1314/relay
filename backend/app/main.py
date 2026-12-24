@@ -7,7 +7,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, SecretStr
-from sqlalchemy import case, delete, desc, func, select
+from sqlalchemy import String, and_, case, cast, delete, desc, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -265,20 +265,32 @@ async def list_events(
     session: AsyncSession = Depends(get_session),
     limit: int = Query(default=50, ge=1, le=200),
     before: datetime | None = Query(default=None),
+    before_id: UUID | None = Query(default=None),
+    include_deliveries: bool = False,
     q: str | None = Query(default=None, max_length=200),
     source_id: str | None = Query(default=None, max_length=160),
     event_type: str | None = Query(default=None, max_length=160),
 ) -> list[dict]:
-    query = select(Event).order_by(desc(Event.received_at)).limit(limit)
+    query = select(Event).order_by(desc(Event.received_at), desc(Event.id)).limit(limit)
     if before:
-        query = query.where(Event.received_at < before)
+        older = Event.received_at < before
+        if before_id:
+            older = or_(older, and_(Event.received_at == before, Event.id < str(before_id)))
+        query = query.where(older)
     if q:
-        query = query.where((Event.id.ilike(f"%{q}%")) | (Event.provider_event_id.ilike(f"%{q}%")))
+        query = query.where(cast(Event.id, String).ilike(f"%{q}%") | Event.provider_event_id.ilike(f"%{q}%"))
     if source_id:
         query = query.where(Event.source_id == source_id)
     if event_type:
         query = query.where(Event.event_type == event_type)
     events = (await session.scalars(query)).all()
+    deliveries_by_event = {}
+    if include_deliveries and events:
+        deliveries = (await session.execute(
+            select(Delivery.event_id, Delivery.status).where(Delivery.event_id.in_([event.id for event in events]))
+        )).all()
+        for event_id, delivery_status in deliveries:
+            deliveries_by_event.setdefault(event_id, []).append({"status": delivery_status})
     return [{
         "id": item.id,
         "source_id": item.source_id,
@@ -286,6 +298,7 @@ async def list_events(
         "event_type": item.event_type,
         "payload": item.payload,
         "received_at": item.received_at,
+        **({"deliveries": deliveries_by_event.get(item.id, [])} if include_deliveries else {}),
     } for item in events]
 
 
@@ -389,6 +402,7 @@ async def get_event(event_id: str, session: AsyncSession = Depends(get_session))
     deliveries = (await session.scalars(select(Delivery).where(Delivery.event_id == event_id))).all()
     attempts = (await session.scalars(
         select(DeliveryAttempt).where(DeliveryAttempt.delivery_id.in_([item.id for item in deliveries]))
+        .order_by(DeliveryAttempt.started_at, DeliveryAttempt.id)
     )).all() if deliveries else []
     return {
         "id": event.id,
@@ -398,7 +412,7 @@ async def get_event(event_id: str, session: AsyncSession = Depends(get_session))
         "payload": event.payload,
         "received_at": event.received_at,
         "deliveries": [{"id": item.id, "destination_id": item.destination_id, "status": item.status, "attempt_count": item.attempt_count, "last_response_code": item.last_response_code, "last_error": item.last_error} for item in deliveries],
-        "attempts": [{"id": item.id, "delivery_id": item.delivery_id, "attempt_number": item.attempt_number, "outcome": item.outcome, "response_code": item.response_code, "error_code": item.error_code, "started_at": item.started_at, "finished_at": item.finished_at} for item in attempts],
+        "attempts": [{"id": item.id, "delivery_id": item.delivery_id, "attempt_number": item.attempt_number, "outcome": item.outcome, "response_code": item.response_code, "response_body_excerpt": item.response_body_excerpt, "error_code": item.error_code, "started_at": item.started_at, "finished_at": item.finished_at} for item in attempts],
     }
 
 

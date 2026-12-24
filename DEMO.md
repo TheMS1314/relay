@@ -1,12 +1,13 @@
-# Demo plan
+# Relay demonstration
 
-The five-minute demo follows one event through the complete recovery path.
+[Download the recorded demo](demo/relay-demo.webm). The 58-second recording uses a local Relay stack with two synthetic receivers and on-screen captions.
 
-1. Open the Relay dashboard and point out accepted events, delivery health, and the event stream.
-2. Send a sample event and open its detail view.
-3. Set the simulator to `Fail · 503 error`.
-4. Send another event and show the delivery attempts and retry status.
-5. Wait for terminal failure and open the dead-letter view.
-6. Set the simulator to `Healthy · 200 OK`.
-7. Replay the failed event and show the successful new attempt generation.
-8. Explain the transactional outbox and the decision to acknowledge RabbitMQ only after the PostgreSQL outcome commits.
+To repeat it on the live dashboard:
+
+1. Sign in with the reviewer password. Open **Destinations** and confirm that Orders and Shipping are active.
+2. Send a sample event from **Overview**. Open **Events** to see both receivers deliver.
+3. In **Destinations**, switch Shipping to **Fail · 503 error** and send another event. Orders still delivers while Shipping retries.
+4. After five failures, open **Dead letters**. Switch Shipping back to **Healthy · 200 OK**, then replay the failed delivery.
+5. Open the event detail to confirm that Shipping is delivered and the old attempts are preserved.
+
+The design decision to highlight is the PostgreSQL transaction that writes the event, delivery records, and outbox before returning acceptance. RabbitMQ handles dispatch, while PostgreSQL retains enough state to recover if the receiver or worker goes down.

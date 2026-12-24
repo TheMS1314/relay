@@ -1,51 +1,20 @@
 # Relay architecture
 
-```mermaid
-flowchart LR
-  Source[Source application] --> API[FastAPI replicas]
-  API --> DB[(PostgreSQL)]
-  DB --> Outbox[Transactional outbox]
-  Outbox --> Publisher[Outbox publishers]
-  Publisher --> MQ[RabbitMQ quorum queues]
-  MQ --> Workers[Delivery workers]
-  Workers --> Destinations[Destination applications]
-  Workers --> DB
-  Scheduler[Lease recovery and retry scheduler] --> DB
-  Dashboard[Operations dashboard] --> API
-```
+    source → FastAPI → PostgreSQL transaction → HTTP 202
+                         │
+                         ├─ event + one delivery per active destination
+                         └─ outbox rows → publisher confirms → RabbitMQ destination queues
+                                                                  │
+                         PostgreSQL ← attempt + outcome ← worker → receiver
+                             │                              │
+                           dashboard                     broker ACK after commit
 
-Relay accepts webhook events durably, fans them out independently, records every attempt, retries transient failures, and exposes manual recovery.
+PostgreSQL holds immutable events, destinations, delivery state, delivery attempts, the outbox, and dead letters. FastAPI uses a unique source ID and provider event ID pair for source idempotency. It commits the event, fan-out, and outbox together before returning HTTP 202. An unreachable ingest API cannot accept an event. The source must retry until it receives acceptance.
 
-## Durable acceptance
+The publisher leases outbox rows with SKIP LOCKED. RabbitMQ transports persistent jobs, partitioned by destination, with publisher confirms and manual acknowledgements. A publish that succeeds before its outbox row is marked published can be repeated. The worker checks the delivery state and replay generation before taking a lease.
 
-FastAPI validates the source token, provider event ID, event type, and JSON payload. PostgreSQL stores the event, one delivery row per active destination, and one outbox row per delivery in a single transaction. The API returns `202 Accepted` only after the transaction commits.
+If a worker crashes before saving the outcome, its broker message may redeliver. If the lease is still active, duplicate workers skip it. The recovery loop creates a new outbox job when the lease expires. If the receiver processed the request before the worker crashed, another HTTP call is possible. Receivers should deduplicate effects using the stable X-Relay-Delivery-Id, ideally in the same transaction as the side effect. Prior attempts remain visible across manual replay.
 
-The unique key `(source_id, provider_event_id)` makes provider retries idempotent. Events remain immutable after acceptance.
+A slow destination has its own queue and consumer. HTTP calls are asynchronous, with a request timeout and bounded broker prefetch. Transient failures use exponential backoff with up to five attempts, then move to the recovery queue. The deployment runs one worker replica. The destination concurrency setting is recorded, while broker prefetch is the current execution bound.
 
-## Delivery pipeline
-
-Outbox publishers claim pending rows with leases and `FOR UPDATE SKIP LOCKED`. Each message contains the stable outbox ID, delivery ID, event ID, destination ID, and replay generation. RabbitMQ uses durable quorum queues with persistent messages, publisher confirms, manual acknowledgements, bounded prefetch, and dead-letter routing.
-
-Workers claim a delivery lease, send the event with the stable delivery ID, classify the response, persist the attempt and delivery state in PostgreSQL, then acknowledge RabbitMQ. A worker crash before acknowledgement causes redelivery. Attempt uniqueness and lease tokens prevent duplicate state.
-
-## Retry and recovery
-
-The system retries `408`, `429`, `5xx`, timeouts, and network errors with exponential backoff and jitter. Most other `4xx` responses become terminal failures. Exhausted messages are recorded in the dead-letter table and routed through RabbitMQ dead-letter queues.
-
-The recovery process reclaims expired delivery leases and creates new outbox work. Manual replay increments the replay generation and preserves all prior attempts.
-
-## Scaling and failure isolation
-
-API replicas, publishers, workers, and the dashboard scale independently. Each destination has its own routing key and queue. Worker concurrency limits prevent a slow destination from consuming the entire worker pool. Queue versioning allows broker arguments to change through a safe migration.
-
-PostgreSQL remains the source of truth. RabbitMQ transports work and provides backpressure. At larger destination counts, queues can be sharded with fair scheduling.
-
-## Guarantees
-
-- Durable acceptance before the provider receives `2xx`
-- At-least-once delivery
-- Receiver idempotency through stable delivery IDs
-- Independent destination fan-out
-- Inspectable attempt history
-- Replayable terminal failures
-- Lease-based worker crash recovery
+At 100× traffic, PostgreSQL write amplification from event fan-out and per-attempt history is the first bottleneck I would measure. I would monitor outbox age, write latency, and queue depth before adding replicas, use batched outbox writes and indexes informed by query plans, and separate worker capacity by receiver workload. The Railway deployment demonstrates durable recovery using single database and broker instances.
