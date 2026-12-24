@@ -9,4 +9,8 @@ Run the API with `PYTHONPATH=backend .venv/bin/uvicorn app.main:app --app-dir ba
 
 The default local PostgreSQL port is `55432` because many macOS installations already use port `5432`. The API token is `dev-token` for local development and must be replaced through environment configuration before deployment.
 
+Known local limitations include the development bearer token, a single-node local RabbitMQ instance, and dashboard data that persists between test runs. Production should use managed secrets, HA PostgreSQL, RabbitMQ quorum replication, and a clean database.
+
 Run the acceptance scenarios with `PYTHONPATH=backend .venv/bin/python scripts/acceptance_smoke.py` while the API, publisher, worker, and recovery processes are running. The script sends 100 events, exhausts retries for a failing simulator, restores it, and verifies replay recovery.
+
+The demo walkthrough is in [DEMO.md](DEMO.md). Product decisions are in [PRODUCT.md](PRODUCT.md), the current architecture is in [ARCHITECTURE.md](ARCHITECTURE.md), and the detailed design is in [LLD.md](LLD.md).
