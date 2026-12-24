@@ -40,6 +40,9 @@ services:
       DATABASE_URL: postgresql+asyncpg://relay:relay@postgres:5432/relay
       RABBITMQ_URL: amqp://relay:relay@rabbitmq:5672/
       API_TOKEN: dev-token
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-relay-local-dashboard-password-only}
+      DASHBOARD_SECURE_COOKIE: "false"
+      SIMULATOR_TOKEN: ${SIMULATOR_TOKEN:-relay-local-simulator-token-only}
     ports:
       - "8000:8000"
     depends_on:
@@ -84,6 +87,8 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://relay:relay@postgres:5432/relay
       RABBITMQ_URL: amqp://relay:relay@rabbitmq:5672/
+      SIMULATOR_ORIGIN: http://api:8000
+      SIMULATOR_TOKEN: ${SIMULATOR_TOKEN:-relay-local-simulator-token-only}
     depends_on:
       postgres:
         condition: service_healthy

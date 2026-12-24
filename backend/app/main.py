@@ -1,25 +1,42 @@
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import case, desc, func, select
+from pydantic import BaseModel, SecretStr
+from sqlalchemy import case, delete, desc, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .config import settings
+from .dashboard_auth import (
+    NO_STORE, SESSION_AGE, create_session, has_dashboard_session, password_matches,
+    require_api_token, require_simulator_access, same_origin, session_cookie_name,
+)
 from .db import engine, get_session
 from .models import Base, DeadLetter, Delivery, DeliveryAttempt, Destination, Event, OutboxMessage
 from .schemas import BulkReplay, DestinationCreate, DestinationUpdate, EventAccepted, EventCreate, SimulatorMode
 from .security import validate_destination_url
 
 app = FastAPI(title="Relay API", version="0.1.0")
+DASHBOARD_HEADERS = {
+    **NO_STORE,
+    "Content-Security-Policy": (
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    ),
+}
 
 
-async def require_api_token(authorization: str | None = Header(default=None)) -> None:
-    if authorization != f"Bearer {settings.api_token}":
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API token")
+@app.middleware("http")
+async def prevent_private_api_caching(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith(("/v1/", "/simulate/")):
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.on_event("startup")
@@ -40,10 +57,50 @@ async def ready(session: AsyncSession = Depends(get_session)) -> dict[str, str]:
     return {"status": "ready"}
 
 
-@app.get("/dashboard-config", include_in_schema=False)
-async def dashboard_config() -> dict[str, str]:
-    """Bootstrap the same-origin dashboard with the configured API credential."""
-    return {"api_token": settings.api_token}
+class DashboardCredentials(BaseModel):
+    password: SecretStr
+
+
+@app.get("/", include_in_schema=False)
+@app.get("/index.html", include_in_schema=False)
+async def dashboard(request: Request):
+    if not has_dashboard_session(request):
+        return RedirectResponse("/sign-in", headers=NO_STORE)
+    return FileResponse("backend/static/index.html", headers=DASHBOARD_HEADERS)
+
+
+@app.get("/sign-in", include_in_schema=False)
+async def sign_in_page(request: Request):
+    if has_dashboard_session(request):
+        return RedirectResponse("/", headers=NO_STORE)
+    return FileResponse("backend/static/sign-in.html", headers=DASHBOARD_HEADERS)
+
+
+@app.post("/dashboard/session", include_in_schema=False)
+async def dashboard_sign_in(request: Request, credentials: DashboardCredentials):
+    if not same_origin(request):
+        raise HTTPException(status_code=403, detail="Invalid request origin", headers=NO_STORE)
+    if settings.dashboard_password is None:
+        raise HTTPException(status_code=503, detail="Dashboard access is not configured", headers=NO_STORE)
+    if not password_matches(credentials.password.get_secret_value()):
+        raise HTTPException(status_code=401, detail="Could not sign in with that password", headers=NO_STORE)
+    response = JSONResponse({"signed_in": True}, headers=NO_STORE)
+    response.set_cookie(
+        session_cookie_name(), create_session(), max_age=SESSION_AGE,
+        httponly=True, secure=settings.dashboard_secure_cookie, samesite="strict",
+    )
+    return response
+
+
+@app.delete("/dashboard/session", include_in_schema=False)
+async def dashboard_sign_out(request: Request):
+    if not same_origin(request):
+        raise HTTPException(status_code=403, detail="Invalid request origin", headers=NO_STORE)
+    response = Response(status_code=204, headers=NO_STORE)
+    response.delete_cookie(
+        session_cookie_name(), httponly=True, secure=settings.dashboard_secure_cookie, samesite="strict",
+    )
+    return response
 
 
 @app.post("/v1/events", response_model=EventAccepted, status_code=202, dependencies=[Depends(require_api_token)])
@@ -138,7 +195,7 @@ async def set_simulator_mode(destination_id: UUID, request: SimulatorMode, sessi
     return {"destination_id": str(destination_id), "mode": request.mode}
 
 
-@app.post("/simulate/{destination_id}", dependencies=[Depends(require_api_token)])
+@app.post("/simulate/{destination_id}", dependencies=[Depends(require_simulator_access)])
 async def simulate_destination(destination_id: UUID, session: AsyncSession = Depends(get_session)) -> dict[str, str]:
     import asyncio
 
@@ -154,12 +211,34 @@ async def simulate_destination(destination_id: UUID, session: AsyncSession = Dep
 
 @app.get("/v1/dead-letters", dependencies=[Depends(require_api_token)])
 async def list_dead_letters(session: AsyncSession = Depends(get_session)) -> list[dict]:
-    rows = (await session.scalars(select(DeadLetter).order_by(desc(DeadLetter.created_at)).limit(200))).all()
-    result = []
-    for row in rows:
-        delivery = await session.get(Delivery, row.delivery_id)
-        result.append({"id": row.id, "delivery_id": row.delivery_id, "event_id": delivery.event_id if delivery else None, "destination_id": delivery.destination_id if delivery else None, "reason": row.reason, "created_at": row.created_at})
-    return result
+    rows = (await session.execute(
+        select(DeadLetter, Delivery.event_id, Delivery.destination_id)
+        .join(Delivery, DeadLetter.delivery_id == Delivery.id)
+        .where(Delivery.status == "failed")
+        .order_by(desc(DeadLetter.created_at))
+        .limit(200)
+    )).all()
+    return [
+        {"id": row.id, "delivery_id": row.delivery_id, "event_id": event_id,
+         "destination_id": destination_id, "reason": row.reason, "created_at": row.created_at}
+        for row, event_id, destination_id in rows
+    ]
+
+
+async def queue_replays(session: AsyncSession, deliveries: Sequence[Delivery]) -> None:
+    if not deliveries:
+        return
+    now = datetime.now(timezone.utc)
+    for delivery in deliveries:
+        delivery.replay_generation += 1
+        delivery.status = "pending"
+        delivery.attempt_count = 0
+        delivery.last_error = None
+        delivery.next_attempt_at = now
+        session.add(OutboxMessage(delivery_id=delivery.id))
+    await session.execute(delete(DeadLetter).where(DeadLetter.delivery_id.in_([
+        delivery.id for delivery in deliveries
+    ])))
 
 
 @app.post("/v1/dead-letters/{dead_letter_id}/replay", dependencies=[Depends(require_api_token)])
@@ -171,15 +250,12 @@ async def replay_dead_letter(dead_letter_id: str, session: AsyncSession = Depend
     dead_letter = await session.get(DeadLetter, dead_letter_id)
     if dead_letter is None:
         raise HTTPException(status_code=404, detail="Dead letter not found")
-    delivery = await session.get(Delivery, dead_letter.delivery_id)
+    delivery = await session.get(Delivery, dead_letter.delivery_id, with_for_update=True)
     if delivery is None:
         raise HTTPException(status_code=404, detail="Delivery not found")
-    delivery.replay_generation += 1
-    delivery.status = "pending"
-    delivery.attempt_count = 0
-    delivery.last_error = None
-    delivery.next_attempt_at = datetime.now(timezone.utc)
-    session.add(OutboxMessage(delivery_id=delivery.id))
+    if delivery.status != "failed" or not await session.get(DeadLetter, dead_letter_id, populate_existing=True):
+        raise HTTPException(status_code=409, detail="Dead letter is no longer replayable")
+    await queue_replays(session, [delivery])
     await session.commit()
     return {"dead_letter_id": dead_letter_id, "delivery_id": delivery.id, "status": "replay_queued"}
 
@@ -261,7 +337,7 @@ async def insights(
     )
     if group_by == "destination":
         query = (
-            select(Destination.name, *counts)
+            select(Destination.name, *counts, Destination.id)
             .select_from(Event)
             .join(Delivery, Delivery.event_id == Event.id)
             .join(Destination, Destination.id == Delivery.destination_id)
@@ -294,6 +370,11 @@ async def insights(
         points = [
             {"start": boundary, **by_bucket.get(index, measures(0, 0, 0, 0))}
             for index, boundary in enumerate(boundaries)
+        ]
+    elif group_by == "destination":
+        points = [
+            {"label": label, "destination_id": destination_id, **measures(*values)}
+            for label, *values, destination_id in rows[:12]
         ]
     else:
         points = [{"label": label, **measures(*values)} for label, *values in rows[:12]]
@@ -328,14 +409,9 @@ async def replay_event(event_id: str, session: AsyncSession = Depends(get_sessio
         raise HTTPException(status_code=404, detail="Event not found")
     deliveries = (await session.scalars(
         select(Delivery).where(Delivery.event_id == event_id, Delivery.status.in_(["failed", "retrying"]))
+        .order_by(Delivery.id).with_for_update()
     )).all()
-    for delivery in deliveries:
-        delivery.replay_generation += 1
-        delivery.status = "pending"
-        delivery.attempt_count = 0
-        delivery.last_error = None
-        delivery.next_attempt_at = datetime.now(timezone.utc)
-        session.add(OutboxMessage(delivery_id=delivery.id))
+    await queue_replays(session, deliveries)
     await session.commit()
     return {"event_id": event_id, "replayed_deliveries": str(len(deliveries))}
 
@@ -344,16 +420,11 @@ async def replay_event(event_id: str, session: AsyncSession = Depends(get_sessio
 async def bulk_replay(request: BulkReplay, session: AsyncSession = Depends(get_session)) -> dict[str, int]:
     deliveries = (await session.scalars(
         select(Delivery).where(Delivery.event_id.in_(request.event_ids), Delivery.status.in_(["failed", "retrying"]))
+        .order_by(Delivery.id).with_for_update()
     )).all()
-    for delivery in deliveries:
-        delivery.replay_generation += 1
-        delivery.status = "pending"
-        delivery.attempt_count = 0
-        delivery.last_error = None
-        delivery.next_attempt_at = datetime.now(timezone.utc)
-        session.add(OutboxMessage(delivery_id=delivery.id))
+    await queue_replays(session, deliveries)
     await session.commit()
     return {"events": len(request.event_ids), "replayed_deliveries": len(deliveries)}
 
 
-app.mount("/", StaticFiles(directory="backend/static", html=True), name="frontend")
+app.mount("/", StaticFiles(directory="backend/static"), name="frontend")

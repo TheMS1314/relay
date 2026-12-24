@@ -17,18 +17,33 @@ MAX_ATTEMPTS = 5
 LEASE_SECONDS = 60
 
 
+def delivery_headers(endpoint: str, destination_id: str, delivery_id: str, event_id: str) -> dict[str, str]:
+    headers = {"x-relay-delivery-id": delivery_id, "x-relay-event-id": event_id}
+    if settings.simulator_origin and settings.simulator_token:
+        simulator_url = f"{settings.simulator_origin.rstrip('/')}/simulate/{destination_id}"
+        if endpoint == simulator_url:
+            headers["Authorization"] = f"Bearer {settings.simulator_token.get_secret_value()}"
+    return headers
+
+
 async def deliver(message: aio_pika.abc.AbstractIncomingMessage) -> None:
     payload = json.loads(message.body)
     terminal_failure = False
     async with SessionLocal() as session:
         delivery = await session.get(Delivery, payload["delivery_id"], with_for_update=True)
-        if delivery is None or delivery.status == "delivered":
+        now = datetime.now(timezone.utc)
+        if (
+            delivery is None
+            or delivery.replay_generation != payload["replay_generation"]
+            or delivery.status not in {"pending", "retrying"}
+            or delivery.next_attempt_at > now
+        ):
             await message.ack()
             return
         lease_token = str(uuid4())
         delivery.status = "processing"
         delivery.lease_token = lease_token
-        delivery.lease_until = datetime.now(timezone.utc) + timedelta(seconds=LEASE_SECONDS)
+        delivery.lease_until = now + timedelta(seconds=LEASE_SECONDS)
         await session.commit()
         event = await session.get(Event, delivery.event_id)
         destination = await session.get(Destination, delivery.destination_id)
@@ -44,7 +59,8 @@ async def deliver(message: aio_pika.abc.AbstractIncomingMessage) -> None:
             response = await client.post(
                 destination.endpoint_url,
                 json=event.payload,
-                headers={"x-relay-delivery-id": delivery.id, "x-relay-event-id": event.id},
+                headers=delivery_headers(destination.endpoint_url, destination.id, delivery.id, event.id),
+                follow_redirects=False,
             )
         response_code = response.status_code
         response_body = response.text[:500]

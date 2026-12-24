@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in · Relay</title>
+  <link rel="stylesheet" href="/styles.css?v=17">
+  <script src="/sign-in.js?v=17" defer></script>
+</head>
+<body class="sign-in-page">
+  <main class="panel sign-in-panel">
+    <a class="brand" href="/sign-in"><span aria-hidden="true">↗</span>relay</a>
+    <h1>Sign in to Relay</h1>
+    <form id="sign-in-form" method="post">
+      <label for="dashboard-password">Dashboard password</label>
+      <input id="dashboard-password" type="password" autocomplete="current-password" required>
+      <button class="primary" type="submit">Sign in</button>
+      <p id="sign-in-status" role="status"></p>
+    </form>
+  </main>
+</body>
+</html>
