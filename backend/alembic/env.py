@@ -1,5 +1,6 @@
 from logging.config import fileConfig
 import asyncio
+import os
 
 from alembic import context
 from sqlalchemy import pool
@@ -8,6 +9,8 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 from app.models import Base
 
 config = context.config
+if os.getenv("DATABASE_URL"):
+    config.set_main_option("sqlalchemy.url", os.environ["DATABASE_URL"])
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
