@@ -24,3 +24,14 @@ class DestinationCreate(BaseModel):
 
 class SimulatorMode(BaseModel):
     mode: str = Field(pattern="^(success|fail|slow)$")
+
+
+class DestinationUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=160)
+    endpoint_url: str | None = Field(default=None, min_length=1, max_length=2048)
+    status: str | None = Field(default=None, pattern="^(active|paused)$")
+    concurrency_limit: int | None = Field(default=None, ge=1, le=1000)
+
+
+class BulkReplay(BaseModel):
+    event_ids: list[str] = Field(min_length=1, max_length=500)

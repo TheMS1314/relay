@@ -10,7 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .config import settings
 from .db import engine, get_session
 from .models import Base, DeadLetter, Delivery, DeliveryAttempt, Destination, Event, OutboxMessage
-from .schemas import DestinationCreate, EventAccepted, EventCreate, SimulatorMode
+from .schemas import BulkReplay, DestinationCreate, DestinationUpdate, EventAccepted, EventCreate, SimulatorMode
+from .security import validate_destination_url
 
 app = FastAPI(title="Relay API", version="0.1.0")
 
@@ -66,11 +67,32 @@ async def ingest_event(request: EventCreate, session: AsyncSession = Depends(get
 
 @app.post("/v1/destinations", dependencies=[Depends(require_api_token)])
 async def create_destination(request: DestinationCreate, session: AsyncSession = Depends(get_session)) -> dict[str, str | int]:
+    try:
+        validate_destination_url(request.endpoint_url, settings.allow_private_destinations)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
     destination = Destination(**request.model_dump())
     session.add(destination)
     await session.commit()
     await session.refresh(destination)
     return {"id": destination.id, "name": destination.name, "endpoint_url": destination.endpoint_url, "concurrency_limit": destination.concurrency_limit}
+
+
+@app.patch("/v1/destinations/{destination_id}", dependencies=[Depends(require_api_token)])
+async def update_destination(destination_id: str, request: DestinationUpdate, session: AsyncSession = Depends(get_session)) -> dict:
+    destination = await session.get(Destination, destination_id)
+    if destination is None:
+        raise HTTPException(status_code=404, detail="Destination not found")
+    updates = request.model_dump(exclude_unset=True)
+    if "endpoint_url" in updates:
+        try:
+            validate_destination_url(updates["endpoint_url"], settings.allow_private_destinations)
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+    for key, value in updates.items():
+        setattr(destination, key, value)
+    await session.commit()
+    return {"id": destination.id, "name": destination.name, "endpoint_url": destination.endpoint_url, "status": destination.status, "concurrency_limit": destination.concurrency_limit}
 
 
 @app.get("/v1/destinations", dependencies=[Depends(require_api_token)])
@@ -167,6 +189,22 @@ async def replay_event(event_id: str, session: AsyncSession = Depends(get_sessio
         session.add(OutboxMessage(delivery_id=delivery.id))
     await session.commit()
     return {"event_id": event_id, "replayed_deliveries": str(len(deliveries))}
+
+
+@app.post("/v1/replays", dependencies=[Depends(require_api_token)])
+async def bulk_replay(request: BulkReplay, session: AsyncSession = Depends(get_session)) -> dict[str, int]:
+    deliveries = (await session.scalars(
+        select(Delivery).where(Delivery.event_id.in_(request.event_ids), Delivery.status.in_(["failed", "retrying"]))
+    )).all()
+    for delivery in deliveries:
+        delivery.replay_generation += 1
+        delivery.status = "pending"
+        delivery.attempt_count = 0
+        delivery.last_error = None
+        delivery.next_attempt_at = datetime.now(timezone.utc)
+        session.add(OutboxMessage(delivery_id=delivery.id))
+    await session.commit()
+    return {"events": len(request.event_ids), "replayed_deliveries": len(deliveries)}
 
 
 app.mount("/", StaticFiles(directory="backend/static", html=True), name="frontend")
