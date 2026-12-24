@@ -215,14 +215,30 @@ async def list_events(
 @app.get("/v1/summary", dependencies=[Depends(require_api_token)])
 async def summary(session: AsyncSession = Depends(get_session)) -> dict:
     total_events = await session.scalar(select(func.count(Event.id))) or 0
-    total_deliveries = await session.scalar(select(func.count(Delivery.id))) or 0
-    delivered = await session.scalar(select(func.count(Delivery.id)).where(Delivery.status == "delivered")) or 0
-    failed = await session.scalar(select(func.count(Delivery.id)).where(Delivery.status == "failed")) or 0
-    active = await session.scalar(select(func.count(Delivery.id)).where(Delivery.status.in_(["pending", "processing", "retrying"]))) or 0
+    total_deliveries, delivered, failed, active = (await session.execute(select(
+        func.count(Delivery.id),
+        func.count(Delivery.id).filter(Delivery.status == "delivered"),
+        func.count(Delivery.id).filter(Delivery.status == "failed"),
+        func.count(Delivery.id).filter(Delivery.status.in_(["pending", "processing", "retrying"])),
+    ))).one()
     pending_outbox = await session.scalar(select(func.count(OutboxMessage.id)).where(OutboxMessage.status == "pending")) or 0
     destinations = await session.scalar(select(func.count(Destination.id)).where(Destination.status == "active")) or 0
-    recent_events = await session.scalar(select(func.count(Event.id)).where(Event.received_at >= datetime.now(timezone.utc) - timedelta(hours=24))) or 0
-    return {"total_events": total_events, "total_deliveries": total_deliveries, "delivered": delivered, "failed": failed, "active": active, "active_destinations": destinations, "events_last_24h": recent_events, "pending_outbox": pending_outbox, "success_rate": round(delivered / total_deliveries * 100, 1) if total_deliveries else None}
+    end = datetime.now(timezone.utc)
+    interval = timedelta(hours=2)
+    start = end - 12 * interval
+    starts = [start + index * interval for index in range(12)]
+    counts = (await session.execute(select(*[
+        func.count(Event.id).filter(Event.received_at >= bucket, Event.received_at < bucket + interval)
+        for bucket in starts
+    ]).where(Event.received_at >= start, Event.received_at < end))).one()
+    return {
+        "total_events": total_events, "total_deliveries": total_deliveries,
+        "delivered": delivered, "failed": failed, "active": active,
+        "active_destinations": destinations, "events_last_24h": sum(counts),
+        "event_volume": [{"start": bucket, "count": count} for bucket, count in zip(starts, counts)],
+        "event_volume_end": end, "pending_outbox": pending_outbox,
+        "success_rate": round(delivered / total_deliveries * 100, 1) if total_deliveries else None,
+    }
 
 
 @app.get("/v1/events/{event_id}", dependencies=[Depends(require_api_token)])
