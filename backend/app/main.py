@@ -1,9 +1,9 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -136,10 +136,19 @@ async def list_events(
     session: AsyncSession = Depends(get_session),
     limit: int = Query(default=50, ge=1, le=200),
     before: datetime | None = Query(default=None),
+    q: str | None = Query(default=None, max_length=200),
+    source_id: str | None = Query(default=None, max_length=160),
+    event_type: str | None = Query(default=None, max_length=160),
 ) -> list[dict]:
     query = select(Event).order_by(desc(Event.received_at)).limit(limit)
     if before:
         query = query.where(Event.received_at < before)
+    if q:
+        query = query.where((Event.id.ilike(f"%{q}%")) | (Event.provider_event_id.ilike(f"%{q}%")))
+    if source_id:
+        query = query.where(Event.source_id == source_id)
+    if event_type:
+        query = query.where(Event.event_type == event_type)
     events = (await session.scalars(query)).all()
     return [{
         "id": item.id,
@@ -149,6 +158,18 @@ async def list_events(
         "payload": item.payload,
         "received_at": item.received_at,
     } for item in events]
+
+
+@app.get("/v1/summary", dependencies=[Depends(require_api_token)])
+async def summary(session: AsyncSession = Depends(get_session)) -> dict:
+    total_events = await session.scalar(select(func.count(Event.id))) or 0
+    total_deliveries = await session.scalar(select(func.count(Delivery.id))) or 0
+    delivered = await session.scalar(select(func.count(Delivery.id)).where(Delivery.status == "delivered")) or 0
+    failed = await session.scalar(select(func.count(Delivery.id)).where(Delivery.status == "failed")) or 0
+    active = await session.scalar(select(func.count(Delivery.id)).where(Delivery.status.in_(["pending", "processing", "retrying"]))) or 0
+    destinations = await session.scalar(select(func.count(Destination.id)).where(Destination.status == "active")) or 0
+    recent_events = await session.scalar(select(func.count(Event.id)).where(Event.received_at >= datetime.now(timezone.utc) - timedelta(hours=24))) or 0
+    return {"total_events": total_events, "total_deliveries": total_deliveries, "delivered": delivered, "failed": failed, "active": active, "active_destinations": destinations, "events_last_24h": recent_events}
 
 
 @app.get("/v1/events/{event_id}", dependencies=[Depends(require_api_token)])
