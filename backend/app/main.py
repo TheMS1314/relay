@@ -215,9 +215,10 @@ async def summary(session: AsyncSession = Depends(get_session)) -> dict:
     delivered = await session.scalar(select(func.count(Delivery.id)).where(Delivery.status == "delivered")) or 0
     failed = await session.scalar(select(func.count(Delivery.id)).where(Delivery.status == "failed")) or 0
     active = await session.scalar(select(func.count(Delivery.id)).where(Delivery.status.in_(["pending", "processing", "retrying"]))) or 0
+    pending_outbox = await session.scalar(select(func.count(OutboxMessage.id)).where(OutboxMessage.status == "pending")) or 0
     destinations = await session.scalar(select(func.count(Destination.id)).where(Destination.status == "active")) or 0
     recent_events = await session.scalar(select(func.count(Event.id)).where(Event.received_at >= datetime.now(timezone.utc) - timedelta(hours=24))) or 0
-    return {"total_events": total_events, "total_deliveries": total_deliveries, "delivered": delivered, "failed": failed, "active": active, "active_destinations": destinations, "events_last_24h": recent_events}
+    return {"total_events": total_events, "total_deliveries": total_deliveries, "delivered": delivered, "failed": failed, "active": active, "active_destinations": destinations, "events_last_24h": recent_events, "pending_outbox": pending_outbox, "success_rate": round(delivered / total_deliveries * 100, 1) if total_deliveries else None}
 
 
 @app.get("/v1/events/{event_id}", dependencies=[Depends(require_api_token)])
