@@ -163,6 +163,10 @@ async def list_dead_letters(session: AsyncSession = Depends(get_session)) -> lis
 
 @app.post("/v1/dead-letters/{dead_letter_id}/replay", dependencies=[Depends(require_api_token)])
 async def replay_dead_letter(dead_letter_id: str, session: AsyncSession = Depends(get_session)) -> dict[str, str]:
+    try:
+        UUID(dead_letter_id)
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail="Dead letter not found") from error
     dead_letter = await session.get(DeadLetter, dead_letter_id)
     if dead_letter is None:
         raise HTTPException(status_code=404, detail="Dead letter not found")
