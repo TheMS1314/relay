@@ -22,7 +22,7 @@ async def declare_topology(channel: aio_pika.abc.AbstractChannel) -> aio_pika.ab
 async def ensure_destination_queue(channel: aio_pika.abc.AbstractChannel, destination_id: str) -> aio_pika.abc.AbstractQueue:
     exchange = await declare_topology(channel)
     queue = await channel.declare_queue(
-        f"destination.{destination_id}",
+        f"destination.v2.{destination_id}",
         durable=True,
         arguments={"x-queue-type": "quorum", "x-dead-letter-exchange": DEAD_LETTER_EXCHANGE, "x-dead-letter-routing-key": "dead-letter"},
     )
