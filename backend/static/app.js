@@ -1,7 +1,8 @@
-const token = 'dev-token';
-const headers = { Authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+let token = null;
+const headers = { 'content-type': 'application/json' };
 const $ = (selector) => document.querySelector(selector);
-const api = async (path, options = {}) => { const response = await fetch(path, { headers, ...options }); const data = await response.json(); if (!response.ok) throw Error(data.detail || 'Request failed'); return data; };
+const loadDashboardConfig = async () => { if (token) return; const response = await fetch('/dashboard-config', { cache: 'no-store' }); if (!response.ok) throw Error('Dashboard configuration unavailable'); const data = await response.json(); token = data.api_token; };
+const api = async (path, options = {}) => { await loadDashboardConfig(); const response = await fetch(path, { headers: { ...headers, Authorization: `Bearer ${token}` }, ...options }); const data = await response.json(); if (!response.ok) throw Error(data.detail || 'Request failed'); return data; };
 const formatDate = (value) => new Date(value).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 let events = [];
 let destinations = [];

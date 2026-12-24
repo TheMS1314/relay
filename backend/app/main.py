@@ -39,6 +39,12 @@ async def ready(session: AsyncSession = Depends(get_session)) -> dict[str, str]:
     return {"status": "ready"}
 
 
+@app.get("/dashboard-config", include_in_schema=False)
+async def dashboard_config() -> dict[str, str]:
+    """Bootstrap the same-origin dashboard with the configured API credential."""
+    return {"api_token": settings.api_token}
+
+
 @app.post("/v1/events", response_model=EventAccepted, status_code=202, dependencies=[Depends(require_api_token)])
 async def ingest_event(request: EventCreate, session: AsyncSession = Depends(get_session)) -> EventAccepted:
     existing = await session.scalar(select(Event).where(Event.source_id == request.source_id, Event.provider_event_id == request.provider_event_id))
