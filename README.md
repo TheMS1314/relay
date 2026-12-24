@@ -14,3 +14,7 @@ Known local limitations include the development bearer token, a single-node loca
 Run the acceptance scenarios with `PYTHONPATH=backend .venv/bin/python scripts/acceptance_smoke.py` while the API, publisher, worker, and recovery processes are running. The script sends 100 events, exhausts retries for a failing simulator, restores it, and verifies replay recovery.
 
 The demo walkthrough is in [DEMO.md](DEMO.md). Product decisions are in [PRODUCT.md](PRODUCT.md), the current architecture is in [ARCHITECTURE.md](ARCHITECTURE.md), and the detailed design is in [LLD.md](LLD.md).
+
+## Render service mapping
+
+Create a Web Service for the API with `uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port $PORT`. Create one Background Worker with `python -m app.run_workers`. Add a Render Postgres database and a managed RabbitMQ broker such as CloudAMQP. Set `DATABASE_URL`, `RABBITMQ_URL`, and `API_TOKEN` on both services. Run `alembic upgrade head` as the pre-deploy command for the API.
