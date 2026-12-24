@@ -107,6 +107,26 @@ async def list_destinations(session: AsyncSession = Depends(get_session)) -> lis
     return [{"id": item.id, "name": item.name, "endpoint_url": item.endpoint_url, "status": item.status, "concurrency_limit": item.concurrency_limit, "simulator_mode": item.simulator_mode} for item in destinations]
 
 
+@app.get("/v1/destinations/health", dependencies=[Depends(require_api_token)])
+async def destination_health(session: AsyncSession = Depends(get_session)) -> list[dict]:
+    destinations = (await session.scalars(select(Destination).order_by(Destination.created_at))).all()
+    health = []
+    for destination in destinations:
+        total = await session.scalar(select(func.count(Delivery.id)).where(Delivery.destination_id == destination.id)) or 0
+        delivered = await session.scalar(select(func.count(Delivery.id)).where(Delivery.destination_id == destination.id, Delivery.status == "delivered")) or 0
+        failed = await session.scalar(select(func.count(Delivery.id)).where(Delivery.destination_id == destination.id, Delivery.status == "failed")) or 0
+        active = await session.scalar(select(func.count(Delivery.id)).where(Delivery.destination_id == destination.id, Delivery.status.in_(["pending", "processing", "retrying"]))) or 0
+        health.append({
+            "destination_id": destination.id,
+            "total_deliveries": total,
+            "delivered": delivered,
+            "failed": failed,
+            "active": active,
+            "success_rate": round(delivered / total * 100, 1) if total else None,
+        })
+    return health
+
+
 @app.post("/v1/simulator/{destination_id}/mode", dependencies=[Depends(require_api_token)])
 async def set_simulator_mode(destination_id: UUID, request: SimulatorMode, session: AsyncSession = Depends(get_session)) -> dict[str, str]:
     destination = await session.get(Destination, str(destination_id))
