@@ -20,45 +20,184 @@ function renderIncident(summary) { const banner = $('#incident-banner'); if (!su
 const numberFormat = new Intl.NumberFormat();
 const percentFormat = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 });
 const clockFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
-let volumeEnd = null;
-let volumeBuckets = [];
+const metricLabels = {
+  accepted: 'Accepted events',
+  deliveries: 'Total deliveries',
+  delivered: 'Delivered',
+  failed: 'Failed deliveries',
+  rate: 'Delivery success rate',
+};
+const groupLabels = { time: '2-hour intervals', event_type: 'event type', destination: 'destination' };
+let insightData = null;
+let insightRequest = null;
+let timeChartStyle = 'bar';
+
+function formatMetric(metric, value) {
+  if (value == null) return 'No deliveries';
+  return metric === 'rate' ? percentFormat.format(value) : numberFormat.format(value);
+}
+
+function metricValue(metric, point) {
+  if (metric !== 'rate') return point[metric];
+  return point.deliveries ? point.delivered / point.deliveries : null;
+}
+
+function renderTimeChart(chart, points, end, metric) {
+  const style = $('#volume-style').value;
+  const values = points.map((point) => metricValue(metric, point));
+  const rate = metric === 'rate';
+  const tick = rate ? 0.25 : Math.max(1, Math.ceil(Math.max(...values) / 3));
+  const ticks = rate ? [4, 3, 2, 1, 0] : [3, 2, 1, 0];
+  const height = (value) => value / (tick * ticks[0]) * 100;
+
+  // A gap represents an interval with no denominator for the success rate.
+  const segments = [];
+  let segment = [];
+  for (const [index, value] of values.entries()) {
+    if (value == null) {
+      if (segment.length) segments.push(segment);
+      segment = [];
+    } else {
+      segment.push([index * 10 + 5, 100 - height(value)]);
+    }
+  }
+  if (segment.length) segments.push(segment);
+  const traces = segments.map((coords) => {
+    const line = coords.map((point) => point.join(',')).join(' ');
+    const area = style === 'area' ? '<polygon points="' + coords[0][0] + ',100 ' + line + ' ' + coords.at(-1)[0] + ',100" />' : '';
+    return area + '<polyline points="' + line + '" />';
+  }).join('');
+
+  chart.innerHTML =
+    '<div class="chart-scale" aria-hidden="true">' + ticks.map((step) => '<span>' + formatMetric(metric, step * tick) + '</span>').join('') + '</div>' +
+    '<div class="chart-plot"><div class="chart-grid" aria-hidden="true">' + ticks.map(() => '<i></i>').join('') + '</div>' +
+    (style === 'bar' ? '' : '<svg class="chart-trace" viewBox="0 0 120 100" preserveAspectRatio="none" aria-hidden="true">' + traces + '</svg>') +
+    '</div><div class="chart-time" aria-hidden="true"><span>24h ago</span><span>12h ago</span><span>Now</span></div>';
+  const plot = chart.querySelector('.chart-plot');
+  for (const [index, point] of points.entries()) {
+    const value = values[index];
+    const button = document.createElement('button');
+    const bucketEnd = points[index + 1]?.start ?? end;
+    const denominator = rate && value != null ? ' (' + numberFormat.format(point.delivered) + ' of ' + numberFormat.format(point.deliveries) + ')' : '';
+    button.type = 'button';
+    button.className = 'chart-bucket ' + (style === 'bar' ? 'bar' : 'point');
+    button.title = formatDate(point.start) + ' – ' + formatDate(bucketEnd) + ' · ' + formatMetric(metric, value) + denominator;
+    button.setAttribute('aria-label', button.title);
+    if (value != null) {
+      button.style.setProperty('--value', height(value) + '%');
+      const marker = document.createElement('i');
+      marker.setAttribute('aria-hidden', 'true');
+      button.append(marker);
+    }
+    const showValue = () => { $('#volume-value').textContent = button.title; };
+    button.addEventListener('pointerenter', showValue);
+    button.addEventListener('focus', showValue);
+    button.addEventListener('click', showValue);
+    plot.append(button);
+  }
+}
+
+function renderGroupChart(chart, points, metric) {
+  const groups = points.map((point) => ({ ...point, value: metricValue(metric, point) }));
+  groups.sort((a, b) => (b.value ?? -1) - (a.value ?? -1));
+  const max = metric === 'rate' ? 1 : Math.max(1, ...groups.map(({ value }) => value));
+  const list = document.createElement('ul');
+  list.className = 'insight-bars';
+  for (const group of groups) {
+    const row = document.createElement('li');
+    const label = document.createElement('span');
+    label.textContent = group.label;
+    const track = document.createElement('span');
+    track.className = 'insight-track';
+    track.setAttribute('aria-hidden', 'true');
+    const bar = document.createElement('i');
+    bar.style.width = ((group.value ?? 0) / max * 100) + '%';
+    track.append(bar);
+    const value = document.createElement('strong');
+    value.textContent = formatMetric(metric, group.value);
+    if (metric === 'rate' && group.value != null) {
+      value.textContent += ' (' + numberFormat.format(group.delivered) + '/' + numberFormat.format(group.deliveries) + ')';
+    }
+    row.append(label, track, value);
+    list.append(row);
+  }
+  chart.replaceChildren(list);
+}
 
 function renderVolume() {
+  const group = $('#volume-group').value;
+  const metric = $('#volume-metric').value;
+  if (insightData?.group !== group) return;
+  const { points, end, truncated } = insightData;
   const chart = $('#volume-chart');
-  const readout = $('#volume-value');
-  const total = volumeBuckets.reduce((sum, bucket) => sum + bucket.count, 0);
-  $('#volume-total').textContent = `${numberFormat.format(total)} accepted`;
-  readout.textContent = '';
-  if (!total) {
-    chart.innerHTML = '<p class="chart-empty">No events were accepted in the last 24 hours.</p>';
-    return;
-  }
+  chart.classList.toggle('chart-categories', group !== 'time');
+  $('#volume-value').textContent = truncated
+    ? 'Showing 12 groups with the most ' + (group === 'destination' ? 'deliveries.' : 'accepted events.')
+    : '';
+  const total = points.reduce((sum, point) => sum + point[metric === 'rate' ? 'delivered' : metric], 0);
+  const deliveries = points.reduce((sum, point) => sum + point.deliveries, 0);
+  const value = metric === 'rate' ? (deliveries ? total / deliveries : null) : total;
+  $('#volume-total').textContent = formatMetric(metric, value) + ' · ' + metricLabels[metric] + (truncated ? ' in shown groups' : '');
 
-  const style = $('#volume-style').value;
-  const peak = Math.max(...volumeBuckets.map(({ count }) => count));
-  const tick = Math.max(1, Math.ceil(peak / 3));
-  const pointHeight = (count) => count / (tick * 3) * 100;
-  const points = volumeBuckets.map(({ count }, index) => `${index * 10 + 5},${100 - pointHeight(count)}`);
-  const trace = `<polyline points="${points.join(' ')}" />`;
-  const area = `<polygon points="5,100 ${points.join(' ')} 115,100" />`;
-  chart.innerHTML = `
-    <div class="chart-scale" aria-hidden="true">${[3, 2, 1, 0].map((step) => `<span>${numberFormat.format(step * tick)}</span>`).join('')}</div>
-    <div class="chart-plot">
-      <div class="chart-grid" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
-      ${style === 'bar' ? '' : `<svg class="chart-trace" viewBox="0 0 120 100" preserveAspectRatio="none" aria-hidden="true">${style === 'area' ? area : ''}${trace}</svg>`}
-      ${volumeBuckets.map(({ start, count }, index) => {
-        const end = volumeBuckets[index + 1]?.start ?? volumeEnd;
-        const label = `${formatDate(start)} – ${formatDate(end)} · ${numberFormat.format(count)} accepted`;
-        return `<button type="button" class="chart-bucket ${style === 'bar' ? 'bar' : 'point'}" style="--value:${pointHeight(count)}%" aria-label="${label}" title="${label}"><i aria-hidden="true"></i></button>`;
-      }).join('')}
-    </div>
-    <div class="chart-time" aria-hidden="true"><span>24h ago</span><span>12h ago</span><span>Now</span></div>`;
-  for (const bucket of chart.querySelectorAll('.chart-bucket')) {
-    const showValue = () => { readout.textContent = bucket.title; };
-    bucket.addEventListener('pointerenter', showValue);
-    bucket.addEventListener('focus', showValue);
-    bucket.addEventListener('click', showValue);
+  const hasTraffic = points.some((point) => metric === 'accepted' ? point.accepted : point.deliveries);
+  if (!hasTraffic) {
+    chart.innerHTML = '<p class="chart-empty">' + (metric === 'accepted' ? 'No events were accepted' : 'No deliveries were created for events accepted') + ' in this window.</p>';
+  } else if (group === 'time') {
+    renderTimeChart(chart, points, end, metric);
+  } else {
+    renderGroupChart(chart, points, metric);
   }
+}
+
+function describeChart() {
+  const group = $('#volume-group').value;
+  const metric = $('#volume-metric').value;
+  const context = metric === 'accepted' ? 'Events received in the last 24 hours' : 'Current delivery outcomes for events received in the last 24 hours';
+  const rate = metric === 'rate' ? ' · Delivered ÷ total deliveries' : '';
+  $('#volume-description').textContent = context + ' · Grouped by ' + groupLabels[group] + rate;
+}
+
+async function refreshInsights() {
+  const group = $('#volume-group').value;
+  if (insightRequest?.group === group) return;
+  insightRequest?.controller.abort();
+  const request = { group, controller: new AbortController() };
+  insightRequest = request;
+  const chart = $('#volume-chart');
+  try {
+    const result = await api('/v1/insights?group_by=' + group, { signal: request.controller.signal });
+    if (insightRequest !== request || $('#volume-group').value !== group) return;
+    insightData = { ...result, group };
+    if (!chart.matches(':hover, :focus-within') || !chart.querySelector('.chart-bucket, .insight-bars')) renderVolume();
+  } catch {
+    if (insightRequest !== request || $('#volume-group').value !== group) return;
+    if (insightData?.group !== group) {
+      $('#volume-total').textContent = 'Chart unavailable';
+      chart.innerHTML = '<p class="chart-empty">Use Refresh to try again.</p>';
+    } else {
+      $('#volume-value').textContent = 'Could not refresh chart data.';
+    }
+  } finally {
+    if (insightRequest === request) insightRequest = null;
+  }
+}
+
+function changeInsightGroup() {
+  const group = $('#volume-group').value;
+  const metric = $('#volume-metric');
+  const style = $('#volume-style');
+  metric.options[0].disabled = group === 'destination';
+  if (metric.options[0].disabled && metric.value === 'accepted') metric.value = 'deliveries';
+  style.disabled = group !== 'time';
+  style.value = style.disabled ? 'bar' : timeChartStyle;
+  describeChart();
+  insightData = null;
+  const chart = $('#volume-chart');
+  chart.classList.remove('chart-categories');
+  chart.replaceChildren();
+  $('#volume-value').textContent = '';
+  $('#volume-total').textContent = 'Loading chart…';
+  refreshInsights();
 }
 
 function renderHealth(summary) {
@@ -90,15 +229,11 @@ function renderHealth(summary) {
 function eventRows(items, empty = 'No events yet. Send a sample event to begin.') { if (!items.length) return `<div class="event-row">${empty}</div>`; return `<div class="table-head"><span>Event</span><span>Type</span><span>Destinations</span><span>Status</span><span></span></div>` + items.map((event) => { const [className, label] = eventStatus(event); const delivered = event.deliveries?.filter((delivery) => delivery.status === 'delivered').length || 0; return `<div class="event-row"><div><div class="event-id">${event.id}</div><div class="event-meta">${event.source_id} · ${formatDate(event.received_at)}</div></div><span>${event.event_type}</span><span>${delivered}/${event.deliveries?.length || 0}</span><span class="pill ${className}">${label}</span><button class="text-btn" onclick="openEvent('${event.id}')">Inspect →</button></div>`; }).join(''); }
 function renderDestinations() { $('#destination-cards').innerHTML = destinations.map((destination) => { const health = destinationHealth.find((item) => item.destination_id === destination.id) || {}; const rate = health.success_rate == null ? 'No traffic' : `${health.success_rate}% success`; return `<div class="card destination-card"><div class="destination-card-head"><div><h3>${destination.name}</h3><span class="status-label ${destination.status === 'active' ? 'ok' : 'wait'}">${destination.status === 'active' ? 'Active' : 'Paused'}</span></div><button class="secondary compact" onclick="toggleDestination('${destination.id}','${destination.status}')">${destination.status === 'active' ? 'Pause' : 'Resume'}</button></div><code>${destination.endpoint_url}</code><div class="health-summary"><strong>${rate}</strong><span>${health.total_deliveries || 0} deliveries · ${health.active || 0} in progress</span></div><div class="health-bar"><i style="width:${health.success_rate || 0}%"></i></div><div class="destination-metrics"><span>Delivered <b>${health.delivered || 0}</b></span><span>Failed <b>${health.failed || 0}</b></span><span>Concurrency <b>${destination.concurrency_limit}</b></span></div><div class="destination-controls"><select class="mode-select" onchange="setMode('${destination.id}',this.value)"><option value="success" ${destination.simulator_mode === 'success' ? 'selected' : ''}>Healthy · 200 OK</option><option value="fail" ${destination.simulator_mode === 'fail' ? 'selected' : ''}>Fail · 503 error</option><option value="slow" ${destination.simulator_mode === 'slow' ? 'selected' : ''}>Slow · 2.5 sec</option></select><button class="text-btn" onclick="testDestination('${destination.id}')">Send test</button></div></div>`; }).join(''); }
 async function refresh() {
+  if ($('#view-overview').classList.contains('active')) refreshInsights();
   try {
     const [summary, rawEvents, rawDestinations, rawHealth, rawDeadLetters] = await Promise.all([api('/v1/summary'), api('/v1/events?limit=100'), api('/v1/destinations'), api('/v1/destinations/health'), api('/v1/dead-letters')]);
     events = rawEvents; eventCursor = rawEvents.length ? rawEvents[rawEvents.length - 1].received_at : null; hasMoreEvents = rawEvents.length === 100; destinations = rawDestinations; destinationHealth = rawHealth; details = await Promise.all(events.slice(0, 40).map((event) => api(`/v1/events/${event.id}`)));
     renderStats(summary); renderIncident(summary); renderSettings();
-    const chart = $('#volume-chart');
-    volumeBuckets = summary.event_volume;
-    volumeEnd = summary.event_volume_end;
-    const chartInUse = chart.querySelector('.chart-bucket') && chart.matches(':hover, :focus-within');
-    if (!chartInUse) renderVolume();
     renderHealth(summary);
     systemSummary = summary;
     renderSystem(); $('#recent-events').innerHTML = eventRows(details.slice(0, 8)); $('#all-events').innerHTML = eventRows(details); $('#load-more-events').textContent = hasMoreEvents ? 'Load more events' : 'All events loaded'; renderDestinations();
@@ -184,5 +319,7 @@ async function replay(id) { await api(`/v1/events/${id}/replay`, { method: 'POST
 async function setMode(id, mode) { await api(`/v1/simulator/${id}/mode`, { method: 'POST', body: JSON.stringify({ mode }) }); showToast('Receiver behavior updated'); refresh(); }
 async function toggleDestination(id, status) { await api(`/v1/destinations/${id}`, { method: 'PATCH', body: JSON.stringify({ status: status === 'active' ? 'paused' : 'active' }) }); showToast(status === 'active' ? 'Destination paused' : 'Destination resumed'); refresh(); }
 async function testDestination(id) { try { await api(`/simulate/${id}`, { method: 'POST' }); showToast('Test delivery returned successfully'); } catch (error) { showToast(`Test delivery failed: ${error.message}`); } }
-function showView(view) { document.querySelectorAll('.view').forEach((item) => item.classList.remove('active')); $(`#view-${view}`).classList.add('active'); document.querySelectorAll('.nav').forEach((item) => item.classList.toggle('active', item.dataset.view === view)); $('#page-title').textContent = view === 'dead-letters' ? 'Dead letters' : view === 'system' ? 'System health' : view === 'settings' ? 'Settings' : view[0].toUpperCase() + view.slice(1); }
-document.querySelectorAll('.nav').forEach((item) => item.addEventListener('click', (event) => { event.preventDefault(); showView(item.dataset.view); })); document.querySelectorAll('[data-view="events"]').forEach((item) => item.addEventListener('click', () => showView('events'))); $('#send').onclick = send; $('#send-events').onclick = send; $('#manual-refresh').onclick = refresh; $('#load-more-events').onclick = loadMoreEvents; $('#system-refresh').onclick = runSystemRefresh; $('#volume-style').onchange = renderVolume; $('#replay-all-dead').onclick = replayVisibleDead; $('#clear-dead-filters').onclick = () => { $('#dead-search').value = ''; renderDeadLetters(); }; $('#dead-search').addEventListener('input', renderDeadLetters); $('#close-drawer').onclick = () => $('#drawer').classList.remove('open'); $('#clear-filters').onclick = () => { $('#event-search').value = ''; $('#source-filter').value = ''; $('#type-filter').value = ''; $('#all-events').innerHTML = eventRows(details); $('#load-more-events').textContent = hasMoreEvents ? 'Load more events' : 'All events loaded'; }; ['event-search', 'source-filter', 'type-filter'].forEach((id) => $(`#${id}`).addEventListener('input', () => { const query = $('#event-search').value.toLowerCase(); const source = $('#source-filter').value; const type = $('#type-filter').value; $('#all-events').innerHTML = eventRows(details.filter((event) => (!query || event.id.toLowerCase().includes(query) || event.provider_event_id.toLowerCase().includes(query)) && (!source || event.source_id === source) && (!type || event.event_type === type))); })); window.openEvent = openEvent; window.replay = replay; window.setMode = setMode; window.toggleDestination = toggleDestination; window.testDestination = testDestination; window.copyValue = copyValue; window.replayDead = replayDead; window.addEventListener('hashchange', () => { const target = location.hash.slice(1); if (['overview','events','destinations','dead-letters','system','settings'].includes(target)) showView(target); }); const initialView = location.hash.slice(1); if (['overview','events','destinations','dead-letters','system','settings'].includes(initialView)) showView(initialView); refresh(); runSystemRefresh(); setInterval(refresh, 5000);
+function showView(view) { document.querySelectorAll('.view').forEach((item) => item.classList.remove('active')); $(`#view-${view}`).classList.add('active'); document.querySelectorAll('.nav').forEach((item) => item.classList.toggle('active', item.dataset.view === view)); $('#page-title').textContent = view === 'dead-letters' ? 'Dead letters' : view === 'system' ? 'System health' : view === 'settings' ? 'Settings' : view[0].toUpperCase() + view.slice(1);
+  if (view === 'overview') refreshInsights();
+}
+document.querySelectorAll('.nav').forEach((item) => item.addEventListener('click', (event) => { event.preventDefault(); showView(item.dataset.view); })); document.querySelectorAll('[data-view="events"]').forEach((item) => item.addEventListener('click', () => showView('events'))); $('#send').onclick = send; $('#send-events').onclick = send; $('#manual-refresh').onclick = refresh; $('#load-more-events').onclick = loadMoreEvents; $('#system-refresh').onclick = runSystemRefresh; $('#volume-group').onchange = changeInsightGroup; $('#volume-metric').onchange = () => { describeChart(); renderVolume(); }; $('#volume-style').onchange = () => { timeChartStyle = $('#volume-style').value; renderVolume(); }; describeChart(); $('#replay-all-dead').onclick = replayVisibleDead; $('#clear-dead-filters').onclick = () => { $('#dead-search').value = ''; renderDeadLetters(); }; $('#dead-search').addEventListener('input', renderDeadLetters); $('#close-drawer').onclick = () => $('#drawer').classList.remove('open'); $('#clear-filters').onclick = () => { $('#event-search').value = ''; $('#source-filter').value = ''; $('#type-filter').value = ''; $('#all-events').innerHTML = eventRows(details); $('#load-more-events').textContent = hasMoreEvents ? 'Load more events' : 'All events loaded'; }; ['event-search', 'source-filter', 'type-filter'].forEach((id) => $(`#${id}`).addEventListener('input', () => { const query = $('#event-search').value.toLowerCase(); const source = $('#source-filter').value; const type = $('#type-filter').value; $('#all-events').innerHTML = eventRows(details.filter((event) => (!query || event.id.toLowerCase().includes(query) || event.provider_event_id.toLowerCase().includes(query)) && (!source || event.source_id === source) && (!type || event.event_type === type))); })); window.openEvent = openEvent; window.replay = replay; window.setMode = setMode; window.toggleDestination = toggleDestination; window.testDestination = testDestination; window.copyValue = copyValue; window.replayDead = replayDead; window.addEventListener('hashchange', () => { const target = location.hash.slice(1); if (['overview','events','destinations','dead-letters','system','settings'].includes(target)) showView(target); }); const initialView = location.hash.slice(1); if (['overview','events','destinations','dead-letters','system','settings'].includes(initialView)) showView(initialView); refresh(); runSystemRefresh(); setInterval(refresh, 5000);

@@ -1,9 +1,10 @@
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import desc, func, select
+from sqlalchemy import case, desc, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -239,6 +240,64 @@ async def summary(session: AsyncSession = Depends(get_session)) -> dict:
         "event_volume_end": end, "pending_outbox": pending_outbox,
         "success_rate": round(delivered / total_deliveries * 100, 1) if total_deliveries else None,
     }
+
+
+@app.get("/v1/insights", dependencies=[Depends(require_api_token)])
+async def insights(
+    group_by: Literal["time", "event_type", "destination"] = "time",
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    end = datetime.now(timezone.utc)
+    interval = timedelta(hours=2)
+    start = end - 12 * interval
+    boundaries = [start + index * interval for index in range(12)]
+    window = (Event.received_at >= start, Event.received_at < end)
+    deliveries = func.count(Delivery.id)
+    counts = (
+        func.count(Event.id.distinct()),
+        deliveries,
+        deliveries.filter(Delivery.status == "delivered"),
+        deliveries.filter(Delivery.status == "failed"),
+    )
+    if group_by == "destination":
+        query = (
+            select(Destination.name, *counts)
+            .select_from(Event)
+            .join(Delivery, Delivery.event_id == Event.id)
+            .join(Destination, Destination.id == Delivery.destination_id)
+            .where(*window)
+            .group_by(Destination.id, Destination.name)
+            .order_by(deliveries.desc(), Destination.name, Destination.id)
+        )
+    else:
+        group = Event.event_type
+        if group_by == "time":
+            group = case(*[
+                (Event.received_at < boundary + interval, index)
+                for index, boundary in enumerate(boundaries)
+            ])
+        query = (
+            select(group, *counts)
+            .select_from(Event)
+            .outerjoin(Delivery, Delivery.event_id == Event.id)
+            .where(*window)
+            .group_by(group)
+            .order_by(counts[0].desc(), group)
+        )
+    rows = (await session.execute(query.limit(13))).all()
+
+    def measures(accepted: int, total: int, delivered: int, failed: int) -> dict:
+        return {"accepted": accepted, "deliveries": total, "delivered": delivered, "failed": failed}
+
+    if group_by == "time":
+        by_bucket = {index: measures(*values) for index, *values in rows}
+        points = [
+            {"start": boundary, **by_bucket.get(index, measures(0, 0, 0, 0))}
+            for index, boundary in enumerate(boundaries)
+        ]
+    else:
+        points = [{"label": label, **measures(*values)} for label, *values in rows[:12]]
+    return {"end": end, "points": points, "truncated": len(rows) > 12}
 
 
 @app.get("/v1/events/{event_id}", dependencies=[Depends(require_api_token)])
