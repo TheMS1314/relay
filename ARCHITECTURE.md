@@ -1,23 +1,51 @@
-# Architecture
+# Relay architecture
 
 ```mermaid
 flowchart LR
-  S[Source app] -->|POST /ingest| API[Relay API]
-  API --> DB[(SQLite event log)]
-  DB --> W[Delivery worker]
-  W --> D1[Destination A]
-  W --> D2[Destination B]
-  D1 --> DB
-  D2 --> DB
-  UI[Console] --> API
+  Source[Source application] --> API[FastAPI replicas]
+  API --> DB[(PostgreSQL)]
+  DB --> Outbox[Transactional outbox]
+  Outbox --> Publisher[Outbox publishers]
+  Publisher --> MQ[RabbitMQ quorum queues]
+  MQ --> Workers[Delivery workers]
+  Workers --> Destinations[Destination applications]
+  Workers --> DB
+  Scheduler[Lease recovery and retry scheduler] --> DB
+  Dashboard[Operations dashboard] --> API
 ```
 
-An accepted event is written to the event log before the API returns success. Each destination gets its own delivery row with a status, attempt count, response details, and next attempt time. The worker claims due deliveries, calls the destination, and records the result in the same database. A dashboard reads the event and attempt tables rather than inferred counters.
+Relay accepts webhook events durably, fans them out independently, records every attempt, retries transient failures, and exposes manual recovery.
 
-The data model has `events` for the immutable source payload and timestamps, `destinations` for configured receiving apps and simulator behavior, `deliveries` for the per-event/per-destination state, and `attempts` for the append-only delivery history. A unique key on `(event_id, destination_id)` prevents duplicate delivery records.
+## Durable acceptance
 
-If the process crashes during delivery, the attempt remains in `processing` until its lease expires. The next worker pass marks it retryable and tries again. A destination can receive the same event twice after a crash between the remote side effect and our database write. Destination developers should use the stable event ID as an idempotency key.
+FastAPI validates the source token, provider event ID, event type, and JSON payload. PostgreSQL stores the event, one delivery row per active destination, and one outbox row per delivery in a single transaction. The API returns `202 Accepted` only after the transaction commits.
 
-One slow destination is isolated because workers select due deliveries independently and the simulator has a bounded request timeout. A slow call changes only that delivery row. The healthy destination gets its own worker slot and can complete immediately.
+The unique key `(source_id, provider_event_id)` makes provider retries idempotent. Events remain immutable after acceptance.
 
-At 100 times the traffic, SQLite writes and the in-process worker are the first limits. I would move the event log to Postgres, put delivery jobs on a managed queue, shard work by destination, and keep the same event and delivery contracts. The UI would page over indexed event timestamps instead of loading the full log.
+## Delivery pipeline
+
+Outbox publishers claim pending rows with leases and `FOR UPDATE SKIP LOCKED`. Each message contains the stable outbox ID, delivery ID, event ID, destination ID, and replay generation. RabbitMQ uses durable quorum queues with persistent messages, publisher confirms, manual acknowledgements, bounded prefetch, and dead-letter routing.
+
+Workers claim a delivery lease, send the event with the stable delivery ID, classify the response, persist the attempt and delivery state in PostgreSQL, then acknowledge RabbitMQ. A worker crash before acknowledgement causes redelivery. Attempt uniqueness and lease tokens prevent duplicate state.
+
+## Retry and recovery
+
+The system retries `408`, `429`, `5xx`, timeouts, and network errors with exponential backoff and jitter. Most other `4xx` responses become terminal failures. Exhausted messages are recorded in the dead-letter table and routed through RabbitMQ dead-letter queues.
+
+The recovery process reclaims expired delivery leases and creates new outbox work. Manual replay increments the replay generation and preserves all prior attempts.
+
+## Scaling and failure isolation
+
+API replicas, publishers, workers, and the dashboard scale independently. Each destination has its own routing key and queue. Worker concurrency limits prevent a slow destination from consuming the entire worker pool. Queue versioning allows broker arguments to change through a safe migration.
+
+PostgreSQL remains the source of truth. RabbitMQ transports work and provides backpressure. At larger destination counts, queues can be sharded with fair scheduling.
+
+## Guarantees
+
+- Durable acceptance before the provider receives `2xx`
+- At-least-once delivery
+- Receiver idempotency through stable delivery IDs
+- Independent destination fan-out
+- Inspectable attempt history
+- Replayable terminal failures
+- Lease-based worker crash recovery
