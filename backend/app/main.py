@@ -154,7 +154,29 @@ async def simulate_destination(destination_id: UUID, session: AsyncSession = Dep
 @app.get("/v1/dead-letters", dependencies=[Depends(require_api_token)])
 async def list_dead_letters(session: AsyncSession = Depends(get_session)) -> list[dict]:
     rows = (await session.scalars(select(DeadLetter).order_by(desc(DeadLetter.created_at)).limit(200))).all()
-    return [{"id": row.id, "delivery_id": row.delivery_id, "reason": row.reason, "created_at": row.created_at} for row in rows]
+    result = []
+    for row in rows:
+        delivery = await session.get(Delivery, row.delivery_id)
+        result.append({"id": row.id, "delivery_id": row.delivery_id, "event_id": delivery.event_id if delivery else None, "destination_id": delivery.destination_id if delivery else None, "reason": row.reason, "created_at": row.created_at})
+    return result
+
+
+@app.post("/v1/dead-letters/{dead_letter_id}/replay", dependencies=[Depends(require_api_token)])
+async def replay_dead_letter(dead_letter_id: str, session: AsyncSession = Depends(get_session)) -> dict[str, str]:
+    dead_letter = await session.get(DeadLetter, dead_letter_id)
+    if dead_letter is None:
+        raise HTTPException(status_code=404, detail="Dead letter not found")
+    delivery = await session.get(Delivery, dead_letter.delivery_id)
+    if delivery is None:
+        raise HTTPException(status_code=404, detail="Delivery not found")
+    delivery.replay_generation += 1
+    delivery.status = "pending"
+    delivery.attempt_count = 0
+    delivery.last_error = None
+    delivery.next_attempt_at = datetime.now(timezone.utc)
+    session.add(OutboxMessage(delivery_id=delivery.id))
+    await session.commit()
+    return {"dead_letter_id": dead_letter_id, "delivery_id": delivery.id, "status": "replay_queued"}
 
 
 @app.get("/v1/events", dependencies=[Depends(require_api_token)])
