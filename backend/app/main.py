@@ -137,7 +137,7 @@ async def set_simulator_mode(destination_id: UUID, request: SimulatorMode, sessi
     return {"destination_id": str(destination_id), "mode": request.mode}
 
 
-@app.post("/simulate/{destination_id}")
+@app.post("/simulate/{destination_id}", dependencies=[Depends(require_api_token)])
 async def simulate_destination(destination_id: UUID, session: AsyncSession = Depends(get_session)) -> dict[str, str]:
     import asyncio
 
