@@ -19,6 +19,7 @@ LEASE_SECONDS = 60
 
 async def deliver(message: aio_pika.abc.AbstractIncomingMessage) -> None:
     payload = json.loads(message.body)
+    terminal_failure = False
     async with SessionLocal() as session:
         delivery = await session.get(Delivery, payload["delivery_id"], with_for_update=True)
         if delivery is None or delivery.status == "delivered":
@@ -74,6 +75,7 @@ async def deliver(message: aio_pika.abc.AbstractIncomingMessage) -> None:
             session.add(OutboxMessage(delivery_id=current.id, available_at=current.next_attempt_at))
         else:
             current.status = "failed"
+            terminal_failure = True
             session.add(DeadLetter(delivery_id=current.id, reason=error_code or f"HTTP {response_code}"))
         session.add(DeliveryAttempt(
             delivery_id=current.id,
@@ -87,7 +89,10 @@ async def deliver(message: aio_pika.abc.AbstractIncomingMessage) -> None:
             error_code=error_code,
         ))
         await session.commit()
-    await message.ack()
+    if terminal_failure:
+        await message.reject(requeue=False)
+    else:
+        await message.ack()
 
 
 async def run() -> None:
