@@ -17,7 +17,7 @@ Source: [Take-home: the missing events](https://claude.ai/artifact/8h7M1G2kfbnVE
 | Real commit history | The working history is on the default branch of the GitHub repository. |
 | Laptop and phone usability | Fresh Chrome sessions checked the deployed product at 1440 px and 390 px with keyboard, hover, and touch. |
 | AI sessions and notes | [Session exports](ai/sessions/README.md) and [PROMPTS.md](ai/PROMPTS.md). The permitted Paxel opt-out is documented. |
-| Demo video, no more than five minutes | [Recorded demonstration](demo/relay-demo.webm). |
+| Demo video, no more than five minutes | [4:17 walkthrough](demo/relay-demo.mp4). |
 | Hours spent | Approximately 7 hours, as reported by the author. |
 | Hosted release and reviewer login | [Live dashboard](https://ms-relay.up.railway.app/). Share the dashboard password in the private evaluator reply. |
 

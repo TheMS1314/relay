@@ -1,20 +1,42 @@
-# Relay architecture
+# How Relay delivers an event
 
-    source → FastAPI → PostgreSQL transaction → HTTP 202
-                         │
-                         ├─ event + one delivery per active destination
-                         └─ outbox rows → publisher confirms → RabbitMQ destination queues
-                                                                  │
-                         PostgreSQL ← attempt + outcome ← worker → receiver
-                             │                              │
-                           dashboard                     broker ACK after commit
+**HTTP 202 means Relay has recorded the event.** Each receiving app gets an independent delivery. A sender that misses the response can retry with the same source and provider event ID.
 
-PostgreSQL holds immutable events, destinations, delivery state, delivery attempts, the outbox, and dead letters. FastAPI uses a unique source ID and provider event ID pair for source idempotency. It commits the event, fan-out, and outbox together before returning HTTP 202. An unreachable ingest API cannot accept an event. The source must retry until it receives acceptance.
+```mermaid
+flowchart TD
+    S[Sender] -->|POST /v1/events| A[FastAPI]
+    A -->|One transaction| DB[(PostgreSQL)]
+    DB -->|Commit succeeds| A
+    A -->|202 Accepted| S
+    DB -->|Due outbox rows| P[Publisher]
+    P -->|Persistent jobs with confirms| Q[RabbitMQ]
+    Q -->|Orders queue| W[Async worker]
+    Q -->|Shipping queue| W
+    W -->|HTTP POST with stable delivery ID| R[Receiving apps]
+    R -->|Response or timeout| W
+    W -->|Save attempt and outcome| DB
+    W -.->|ACK or reject after commit| Q
+    D[Dashboard] -->|Inspect or replay via FastAPI| A
+```
 
-The publisher leases outbox rows with SKIP LOCKED. RabbitMQ transports persistent jobs, partitioned by destination, with publisher confirms and manual acknowledgements. A publish that succeeds before its outbox row is marked published can be repeated. The worker checks the delivery state and replay generation before taking a lease.
+[Open the original Excalidraw design](docs/relay-hld.png) · [Editable drawing](docs/relay-hld.excalidraw)
 
-If a worker crashes before saving the outcome, its broker message may redeliver. If the lease is still active, duplicate workers skip it. The recovery loop creates a new outbox job when the lease expires. If the receiver processed the request before the worker crashed, another HTTP call is possible. Receivers should deduplicate effects using the stable X-Relay-Delivery-Id, ideally in the same transaction as the side effect. Prior attempts remain visible across manual replay.
+The drawing includes production goals such as a replicated broker, signature verification and rate limiting. The diagram above shows the implemented path. Railway runs one worker replica, one PostgreSQL instance and one broker.
 
-A slow destination has its own queue and consumer. HTTP calls are asynchronous, with a request timeout and bounded broker prefetch. Transient failures use exponential backoff with up to five attempts, then move to the recovery queue. The deployment runs one worker replica. The destination concurrency setting is recorded, while broker prefetch is the current execution bound.
+## What survives a crash
 
-At 100× traffic, PostgreSQL write amplification from event fan-out and per-attempt history is the first bottleneck I would measure. I would monitor outbox age, write latency, and queue depth before adding replicas, use batched outbox writes and indexes informed by query plans, and separate worker capacity by receiver workload. The Railway deployment demonstrates durable recovery using single database and broker instances.
+[PostgreSQL](backend/app/models.py) enforces one event per `(source_id, provider_event_id)` and one delivery per event and active destination. The [API](backend/app/main.py) writes the event, deliveries and outbox rows together. A delivery owns attempts keyed by replay generation and attempt number. A terminal failure adds a dead letter. Replay starts a new generation and retains earlier attempts.
+
+| Interruption | Recovery |
+| --- | --- |
+| Broker unavailable after commit | The [publisher](backend/app/publisher.py) reclaims expired leases. A lost confirmation can cause another publish. Workers check generation, state and due time under a row lock. |
+| Worker dies during HTTP | [Recovery](backend/app/recovery.py) requeues work after the 60-second lease expires. The old worker cannot overwrite a newer lease. |
+| Receiver acts before the worker saves success | The request can arrive twice. Record `X-Relay-Delivery-Id` under a unique constraint in the same transaction as the business change. Return 2xx for an already processed ID. |
+
+## Isolation and scaling
+
+I chose RabbitMQ for per-destination queues and individual acknowledgements. Kafka’s retained log would duplicate part of the history PostgreSQL already provides. The cost is a queue and consumer per destination.
+
+The [worker](backend/app/worker.py) uses asynchronous HTTP, a 10-second default timeout and prefetch of 20 per consumer. A slow receiver can still contend for shared resources. Timeouts, transport errors, 408, 429 and 5xx retry after 2, 4, 8 and 16 seconds. Other non-2xx responses fail immediately. The worker commits the outcome and any scheduled retry before acknowledging, or rejects terminal jobs after recording the dead letter.
+
+At **100× traffic**, I expect PostgreSQL writes to become the first bottleneck as destinations and attempts multiply. I would measure commit latency, oldest pending outbox age and queue depth, then batch writes, index slow queries and isolate busy destinations on separate workers. The [burst tests](TESTING.md) measure acceptance at demo scale.

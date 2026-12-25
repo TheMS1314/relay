@@ -1,0 +1,400 @@
+1
+00:00:04,000 --> 00:00:05,700
+A customer pays for an order.
+
+2
+00:00:05,700 --> 00:00:09,400
+The orders app gets the update, but
+shipping is down.
+
+3
+00:00:09,400 --> 00:00:12,000
+Now the customer has a receipt,
+
+4
+00:00:12,000 --> 00:00:15,300
+and the warehouse has no idea there's a
+parcel to send.
+
+5
+00:00:15,300 --> 00:00:19,700
+How do you fix that without processing the
+order twice?
+
+6
+00:00:19,700 --> 00:00:23,000
+That's the problem I built Relay to solve.
+
+7
+00:00:23,000 --> 00:00:25,800
+Let's follow one payment through the
+system,
+
+8
+00:00:25,800 --> 00:00:28,000
+break one of the connections on purpose,
+
+9
+00:00:28,000 --> 00:00:31,600
+and see exactly what it takes to get that
+parcel moving again.
+
+10
+00:00:31,600 --> 00:00:33,400
+Here's the workspace.
+
+11
+00:00:33,400 --> 00:00:37,200
+Watch the first two numbers as I send a
+sample event.
+
+12
+00:00:37,200 --> 00:00:40,500
+Accepted events goes from two to three.
+
+13
+00:00:40,500 --> 00:00:43,400
+Deliveries goes from four to six.
+
+14
+00:00:43,400 --> 00:00:45,600
+Why two extra deliveries?
+
+15
+00:00:45,600 --> 00:00:49,400
+Because two different apps need to hear
+about the same payment.
+
+16
+00:00:49,400 --> 00:00:52,300
+Here they are, Orders and Shipping.
+
+17
+00:00:52,300 --> 00:00:56,600
+Both are simulators, so I can reproduce an
+outage safely.
+
+18
+00:00:56,600 --> 00:00:58,300
+I'll leave Orders healthy,
+
+19
+00:00:58,300 --> 00:01:01,000
+switch Shipping to return a 503,
+
+20
+00:01:01,000 --> 00:01:03,400
+and send another event.
+
+21
+00:01:03,400 --> 00:01:05,000
+In the event log,
+
+22
+00:01:05,000 --> 00:01:07,600
+I'll open the latest order.paid event.
+
+23
+00:01:07,600 --> 00:01:09,800
+Look at the two results on the right.
+
+24
+00:01:09,800 --> 00:01:13,000
+Orders has already received the payment.
+
+25
+00:01:13,000 --> 00:01:15,800
+Shipping is waiting for another attempt.
+
+26
+00:01:15,800 --> 00:01:18,500
+If all I could see was a single status
+
+27
+00:01:18,500 --> 00:01:21,700
+for the whole event, which one would I
+show?
+
+28
+00:01:21,700 --> 00:01:24,000
+That question shaped the product.
+
+29
+00:01:24,000 --> 00:01:28,000
+I gave each destination its own delivery
+record.
+
+30
+00:01:28,000 --> 00:01:30,600
+Now I can see the original payload,
+
+31
+00:01:30,600 --> 00:01:32,900
+which app failed, what it returned,
+
+32
+00:01:32,900 --> 00:01:35,000
+and when Relay will try again.
+
+33
+00:01:35,000 --> 00:01:37,800
+I don't have to dig through server logs.
+
+34
+00:01:37,800 --> 00:01:39,600
+For a temporary outage,
+
+35
+00:01:39,600 --> 00:01:41,700
+I can just let Relay handle it.
+
+36
+00:01:41,700 --> 00:01:44,500
+The gap between attempts gets longer each
+time,
+
+37
+00:01:44,500 --> 00:01:47,400
+giving the receiver a chance to recover.
+
+38
+00:01:47,400 --> 00:01:51,500
+This time, I'm keeping Shipping offline for
+all five attempts.
+
+39
+00:01:51,500 --> 00:01:53,900
+There it is in Dead letters.
+
+40
+00:01:53,900 --> 00:01:56,000
+This is my work list.
+
+41
+00:01:56,000 --> 00:01:58,400
+The order is still on record,
+
+42
+00:01:58,400 --> 00:02:00,600
+but automatic retries have stopped.
+
+43
+00:02:00,600 --> 00:02:02,000
+Before I hit replay,
+
+44
+00:02:02,000 --> 00:02:04,500
+I'll put Shipping back into healthy mode.
+
+45
+00:02:04,500 --> 00:02:07,300
+Now I'll replay just that one delivery.
+
+46
+00:02:07,300 --> 00:02:08,900
+The queue clears.
+
+47
+00:02:08,900 --> 00:02:10,700
+Let's check the original event
+
+48
+00:02:10,700 --> 00:02:12,500
+to make sure we actually fixed it.
+
+49
+00:02:12,500 --> 00:02:14,700
+Shipping now shows success,
+
+50
+00:02:14,700 --> 00:02:17,400
+and the earlier failures are still there.
+
+51
+00:02:17,400 --> 00:02:19,900
+Orders only needed one attempt.
+
+52
+00:02:19,900 --> 00:02:22,000
+That's what I wanted to prove.
+
+53
+00:02:22,000 --> 00:02:24,000
+We recovered the missing update
+
+54
+00:02:24,000 --> 00:02:27,000
+without resending the successful one.
+
+55
+00:02:27,000 --> 00:02:30,700
+I also tested what happens when events
+arrive in a burst.
+
+56
+00:02:30,700 --> 00:02:34,400
+The target was a hundred events in ten
+seconds.
+
+57
+00:02:34,400 --> 00:02:37,000
+Locally, Relay accepted all one hundred
+
+58
+00:02:37,000 --> 00:02:40,000
+in under four tenths of a second.
+
+59
+00:02:40,000 --> 00:02:41,400
+At double the load,
+
+60
+00:02:41,400 --> 00:02:44,400
+it took just over three quarters of a
+second.
+
+61
+00:02:44,400 --> 00:02:46,400
+Those are acceptance times.
+
+62
+00:02:46,400 --> 00:02:48,600
+I checked delivery to both receivers
+
+63
+00:02:48,600 --> 00:02:51,000
+separately for every event.
+
+64
+00:02:51,000 --> 00:02:53,200
+The decision I'm proudest of
+
+65
+00:02:53,200 --> 00:02:55,400
+happened before I wrote the code.
+
+66
+00:02:55,400 --> 00:02:58,000
+I drew the architecture and asked,
+
+67
+00:02:58,000 --> 00:02:59,400
+at every step,
+
+68
+00:02:59,400 --> 00:03:03,000
+what happens if this component stops right
+here?
+
+69
+00:03:03,000 --> 00:03:05,000
+Take the instant we tell a sender
+
+70
+00:03:05,000 --> 00:03:06,600
+we've accepted their event.
+
+71
+00:03:06,600 --> 00:03:09,300
+By then, Postgres has already committed the
+event,
+
+72
+00:03:09,300 --> 00:03:11,000
+its deliveries,
+
+73
+00:03:11,000 --> 00:03:14,000
+and the work still to publish, together.
+
+74
+00:03:14,000 --> 00:03:16,200
+If the broker goes offline,
+
+75
+00:03:16,200 --> 00:03:18,000
+that work is in the outbox,
+
+76
+00:03:18,000 --> 00:03:20,900
+ready to pick up when it comes back.
+
+77
+00:03:20,900 --> 00:03:23,600
+I chose RabbitMQ over Kafka
+
+78
+00:03:23,600 --> 00:03:26,000
+because I needed independent queues
+
+79
+00:03:26,000 --> 00:03:28,700
+and a way to acknowledge individual jobs.
+
+80
+00:03:28,700 --> 00:03:31,900
+Kafka's retained log is great for replaying
+streams.
+
+81
+00:03:31,900 --> 00:03:35,000
+Here, Postgres already keeps the history.
+
+82
+00:03:35,000 --> 00:03:38,000
+I can add workers as traffic grows,
+
+83
+00:03:38,000 --> 00:03:40,400
+and each worker saves the outcome
+
+84
+00:03:40,400 --> 00:03:43,300
+before acknowledging the job.
+
+85
+00:03:43,300 --> 00:03:45,300
+There's still a tradeoff.
+
+86
+00:03:45,300 --> 00:03:49,000
+If a worker crashes just after Shipping
+receives the request,
+
+87
+00:03:49,000 --> 00:03:51,500
+Shipping might see it twice.
+
+88
+00:03:51,500 --> 00:03:54,000
+That's why every retry
+
+89
+00:03:54,000 --> 00:03:56,000
+carries the same delivery ID,
+
+90
+00:03:56,000 --> 00:03:58,800
+so the receiver can recognise a duplicate.
+
+91
+00:03:58,800 --> 00:04:02,100
+Drawing those failure points first gave me
+a clear direction.
+
+92
+00:04:02,100 --> 00:04:04,500
+And you can see that design right here.
+
+93
+00:04:04,500 --> 00:04:06,000
+One payment,
+
+94
+00:04:06,000 --> 00:04:08,000
+two independent deliveries,
+
+95
+00:04:08,000 --> 00:04:12,200
+and a way to recover exactly the one that
+went missing.

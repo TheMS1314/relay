@@ -1,5 +1,7 @@
 # AI work notes
 
+[Read the conversation](sessions/conversation.md) · [Browse the session exports](sessions/README.md)
+
 ## Direction that shaped the architecture
 
 > firstly instead of starting we will discuss architecture and its TRADEOFFS and all before starting whencwe agrree with our system high level design which can be fault tolerant as well scalable then it will be easy to implement and all as well will discuss our tech stacks as well.
@@ -26,7 +28,11 @@ The assistant initially changed the appearance of a single metric. The user kept
 
 ## Rules, tools, and models
 
-The user directed the work with **Design → Validate → Implement → Test → Iterate**, including acceptance checks before deployment. Codex session metadata lists GPT‑6.2 Sol and GPT‑6.3 Astra. Excalidraw was used to discuss the architecture. GitHub records the implementation history, and Railway hosts the API and worker with PostgreSQL and RabbitMQ. Pytest and isolated Chrome runs cover reliability and dashboard behavior.
+> now work on other stuff we will make it more finished afterwards now firstly make it complete product so follow our that principal: **Design → Validate → Implement → Test → Iterate. and make this whole complete and then will discuss about host and all so complete all oteht things otehr than that.**
+
+I used this rule to prioritize reliability tests before hosting. The two short Codex sessions helped review the dashboard changes. For the walkthrough, the ElevenLabs text-to-speech skill provided Indian English narration (Shardul K, Deep Dive Documentary), and Python and FFmpeg combined the recording, motion graphics and captions.
+
+Codex session metadata lists GPT‑6.2 Sol and GPT‑6.3 Astra. Excalidraw was used to discuss the architecture. GitHub records the implementation history, and Railway hosts the API and worker with PostgreSQL and RabbitMQ. Pytest and isolated Chrome runs cover reliability and dashboard behavior.
 
 ## Paxel opt-out
 
