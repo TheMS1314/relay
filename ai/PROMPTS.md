@@ -36,6 +36,8 @@ Codex session metadata lists GPT‑6.2 Sol and GPT‑6.3 Astra. Excalidraw was u
 
 ## Paxel reflection
 
+[View the report on Paxel](https://paxel.ycombinator.com/results/qcbzut8a)
+
 The [Relay project report](paxel-report.pdf) covers four redacted sessions. The PDF preserves the report’s wording and reformats the cards for print. The results page shows the archetype, decision patterns, growth areas and habit statistics. It omits the five individual dimension scores, model mix and planning share.
 
 I disagree with the finding that later dashboard revisions lack visible verification. The dashboard changes are in [the insights commit](https://github.com/TheMS1314/relay/commit/ea2ccc6), and [TESTING.md](../TESTING.md) records Chrome checks for chart controls, health refresh and event details at laptop and phone widths. Paxel’s suggestion still makes sense for my next project. I’ll record the specific check and its result alongside each UI change so it’s easy to find in the session.
