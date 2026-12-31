@@ -40,13 +40,30 @@ async def deliver(message: aio_pika.abc.AbstractIncomingMessage) -> None:
         ):
             await message.ack()
             return
+        # FOR SHARE allows concurrent claims but orders them against Pause.
+        # Release the lock at claim commit, before doing any network I/O.
+        destination = await session.get(Destination, delivery.destination_id, with_for_update={"read": True})
+        if destination.status != "active":
+            # The delivery lock serializes duplicate broker deliveries. Use a
+            # separate pending row since the original publish may still confirm.
+            pending = await session.scalar(
+                select(OutboxMessage.id).where(
+                    OutboxMessage.delivery_id == delivery.id,
+                    OutboxMessage.status == "pending",
+                ).limit(1)
+            )
+            if pending is None:
+                session.add(OutboxMessage(delivery_id=delivery.id, available_at=delivery.next_attempt_at))
+            await session.commit()
+            await message.ack()
+            return
+
         lease_token = str(uuid4())
         delivery.status = "processing"
         delivery.lease_token = lease_token
         delivery.lease_until = now + timedelta(seconds=LEASE_SECONDS)
         await session.commit()
         event = await session.get(Event, delivery.event_id)
-        destination = await session.get(Destination, delivery.destination_id)
         attempt_number = delivery.attempt_count + 1
 
     started = datetime.now(timezone.utc)

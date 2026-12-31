@@ -12,6 +12,8 @@ A single status for this payment would mislead Riya either way. Calling it succe
 | Which app missed the update? | **Events** puts the payload, destination, HTTP result, response excerpt and attempt history together. |
 | What can I safely retry? | **Dead letters** lists deliveries that stopped retrying. After fixing the receiver, Riya can replay one or filter the list and replay the visible set. |
 
+**Pause** holds queued deliveries and scheduled retries for one app without using an attempt. Deliveries already claimed by a worker may finish. Other apps continue receiving events. **Resume** releases held work when due. Events received during the pause skip that app and are not backfilled.
+
 ## What informed the design
 
 [Stripe](https://docs.stripe.com/webhooks/process-undelivered-events) documents how to list undelivered events and skip ones already processed. [Hookdeck](https://hookdeck.com/docs/retries) offers automatic retries and manual recovery. I put the decision about what to resend at the destination level. Riya can check the result against the original order and see earlier failures after recovery.
