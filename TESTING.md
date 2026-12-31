@@ -17,3 +17,16 @@ The [assignment](https://claude.ai/artifact/8h7M1G2kfbnVE1h3EXoQvF#6daf34a3-1c42
 The burst timings cover API ingestion. Delivery and persistence were verified separately. These are local acceptance measurements against PostgreSQL and RabbitMQ with synthetic receivers.
 
 [Run the acceptance script](scripts/acceptance_smoke.py) against an isolated stack using the setup in [README.md](README.md). The script prints the measured duration and the verified counts as JSON.
+
+## Pause and resume regression
+
+Use a fresh, isolated Compose project with the default ports available. Start only the API and its dependencies. Wait for the readiness check to succeed before running the script.
+
+```sh
+docker compose -p relay-pause up -d --build api
+curl -fsS --retry 15 --retry-connrefused --retry-delay 1 http://localhost:8000/health/ready
+docker compose -p relay-pause exec -T -e SIMULATOR_ORIGIN=http://api:8000 api python - < scripts/pause_smoke.py
+docker compose -p relay-pause down
+```
+
+The script runs the publisher and worker functions directly against PostgreSQL and RabbitMQ to control when Pause occurs. It checks duplicate broker messages, a due retry, an unaffected receiver, repeated Resume, attempt history and a slow delivery already in progress.

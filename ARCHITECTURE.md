@@ -30,6 +30,7 @@ The drawing includes production goals such as a replicated broker, signature ver
 | Interruption | Recovery |
 | --- | --- |
 | Broker unavailable after commit | The [publisher](backend/app/publisher.py) reclaims expired leases. A lost confirmation can cause another publish. Workers check generation, state and due time under a row lock. |
+| Receiver paused | The publisher skips paused receivers. Before claiming a queued job, the worker locks the destination with `FOR SHARE`. If paused, it commits pending outbox work before acknowledging RabbitMQ. Resume makes due work eligible again. |
 | Worker dies during HTTP | [Recovery](backend/app/recovery.py) requeues work after the 60-second lease expires. The old worker cannot overwrite a newer lease. |
 | Receiver acts before the worker saves success | The request can arrive twice. Record `X-Relay-Delivery-Id` under a unique constraint in the same transaction as the business change. Return 2xx for an already processed ID. |
 

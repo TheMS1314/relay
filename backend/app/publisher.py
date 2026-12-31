@@ -17,12 +17,15 @@ async def claim_batch(session, batch_size: int = 50) -> list[dict[str, str | int
     now = datetime.now(timezone.utc)
     rows = (await session.scalars(
         select(OutboxMessage)
+        .join(Delivery, Delivery.id == OutboxMessage.delivery_id)
+        .join(Destination, Destination.id == Delivery.destination_id)
         .where(
+            Destination.status == "active",
             ((OutboxMessage.status == "pending") & (OutboxMessage.available_at <= now))
             | ((OutboxMessage.status == "publishing") & (OutboxMessage.lease_until < now)),
         )
         .order_by(OutboxMessage.available_at)
-        .with_for_update(skip_locked=True)
+        .with_for_update(of=OutboxMessage, skip_locked=True)
         .limit(batch_size)
     )).all()
     jobs: list[dict[str, str | int]] = []
