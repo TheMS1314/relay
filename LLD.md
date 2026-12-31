@@ -140,7 +140,7 @@ relay.events direct exchange
   └── relay.dead-letter exchange → relay.dlq
 ```
 
-Each destination queue is durable with persistent messages. Workers use manual acknowledgements and bounded prefetch. Destination concurrency limits are enforced by worker semaphores and queue consumption policy.
+Each destination queue is durable with persistent messages. Workers use manual acknowledgements and bounded prefetch. Workers lock the destination and check its processing count against its concurrency limit before claiming. Waiting consumers release their database connections between checks.
 
 ## Worker flow
 

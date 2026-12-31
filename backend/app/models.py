@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -41,7 +41,10 @@ class Destination(Base):
 
 class Delivery(Base):
     __tablename__ = "deliveries"
-    __table_args__ = (UniqueConstraint("event_id", "destination_id", name="uq_delivery_event_destination"),)
+    __table_args__ = (
+        UniqueConstraint("event_id", "destination_id", name="uq_delivery_event_destination"),
+        Index("ix_delivery_destination_status", "destination_id", "status"),
+    )
 
     id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=lambda: str(uuid4()))
     event_id: Mapped[str] = mapped_column(ForeignKey("events.id"), nullable=False)
@@ -59,6 +62,7 @@ class Delivery(Base):
 
 class OutboxMessage(Base):
     __tablename__ = "outbox_messages"
+    __table_args__ = (Index("ix_outbox_delivery_status", "delivery_id", "status"),)
 
     id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=lambda: str(uuid4()))
     delivery_id: Mapped[str] = mapped_column(ForeignKey("deliveries.id"), nullable=False)
