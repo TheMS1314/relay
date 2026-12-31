@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, SecretStr
 from sqlalchemy import String, and_, case, cast, delete, desc, func, or_, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .config import settings
@@ -105,28 +105,26 @@ async def dashboard_sign_out(request: Request):
 
 @app.post("/v1/events", response_model=EventAccepted, status_code=202, dependencies=[Depends(require_api_token)])
 async def ingest_event(request: EventCreate, session: AsyncSession = Depends(get_session)) -> EventAccepted:
-    existing = await session.scalar(select(Event).where(Event.source_id == request.source_id, Event.provider_event_id == request.provider_event_id))
-    if existing:
-        return EventAccepted(event_id=existing.id, duplicate=True)
+    # Let the unique constraint arbitrate simultaneous provider retries.
+    event_id = await session.scalar(
+        insert(Event).values(**request.model_dump())
+        .on_conflict_do_nothing(constraint="uq_event_provider_key")
+        .returning(Event.id)
+    )
+    if event_id is None:
+        existing_id = await session.scalar(select(Event.id).where(
+            Event.source_id == request.source_id, Event.provider_event_id == request.provider_event_id,
+        ))
+        return EventAccepted(event_id=existing_id, duplicate=True)
 
-    event = Event(**request.model_dump())
-    session.add(event)
-    await session.flush()
-    destinations = (await session.scalars(select(Destination).where(Destination.status == "active"))).all()
-    for destination in destinations:
-        delivery = Delivery(event_id=event.id, destination_id=destination.id)
+    destinations = await session.scalars(select(Destination.id).where(Destination.status == "active"))
+    for destination_id in destinations:
+        delivery = Delivery(event_id=event_id, destination_id=destination_id)
         session.add(delivery)
         await session.flush()
         session.add(OutboxMessage(delivery_id=delivery.id))
-    try:
-        await session.commit()
-    except IntegrityError:
-        await session.rollback()
-        existing = await session.scalar(select(Event).where(Event.source_id == request.source_id, Event.provider_event_id == request.provider_event_id))
-        if existing:
-            return EventAccepted(event_id=existing.id, duplicate=True)
-        raise
-    return EventAccepted(event_id=event.id)
+    await session.commit()
+    return EventAccepted(event_id=event_id)
 
 
 @app.post("/v1/destinations", dependencies=[Depends(require_api_token)])
@@ -229,7 +227,14 @@ async def queue_replays(session: AsyncSession, deliveries: Sequence[Delivery]) -
     if not deliveries:
         return
     now = datetime.now(timezone.utc)
+    # The callers hold delivery locks. Retire scheduled work before creating
+    # a new generation. Already published messages carry the old generation.
+    await session.execute(delete(OutboxMessage).where(
+        OutboxMessage.delivery_id.in_([delivery.id for delivery in deliveries]),
+        OutboxMessage.status.in_(["pending", "publishing"]),
+    ))
     for delivery in deliveries:
+        delivery.last_response_code = None
         delivery.replay_generation += 1
         delivery.status = "pending"
         delivery.attempt_count = 0

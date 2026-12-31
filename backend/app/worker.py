@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import aio_pika
 import httpx
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from .classification import classify_http_status
 from .config import settings
@@ -26,9 +26,11 @@ def delivery_headers(endpoint: str, destination_id: str, delivery_id: str, event
     return headers
 
 
-async def deliver(message: aio_pika.abc.AbstractIncomingMessage) -> None:
-    payload = json.loads(message.body)
-    terminal_failure = False
+class AtCapacity(Exception):
+    """All delivery slots for this destination are occupied."""
+
+
+async def claim_delivery(payload: dict) -> tuple[Delivery, Destination, Event] | None:
     async with SessionLocal() as session:
         delivery = await session.get(Delivery, payload["delivery_id"], with_for_update=True)
         now = datetime.now(timezone.utc)
@@ -38,11 +40,10 @@ async def deliver(message: aio_pika.abc.AbstractIncomingMessage) -> None:
             or delivery.status not in {"pending", "retrying"}
             or delivery.next_attempt_at > now
         ):
-            await message.ack()
-            return
-        # FOR SHARE allows concurrent claims but orders them against Pause.
-        # Release the lock at claim commit, before doing any network I/O.
-        destination = await session.get(Destination, delivery.destination_id, with_for_update={"read": True})
+            return None
+        # FOR NO KEY UPDATE orders claims across replicas and against Pause
+        # while allowing foreign key checks during ingestion.
+        destination = await session.get(Destination, delivery.destination_id, with_for_update={"key_share": True})
         if destination.status != "active":
             # The delivery lock serializes duplicate broker deliveries. Use a
             # separate pending row since the original publish may still confirm.
@@ -55,24 +56,57 @@ async def deliver(message: aio_pika.abc.AbstractIncomingMessage) -> None:
             if pending is None:
                 session.add(OutboxMessage(delivery_id=delivery.id, available_at=delivery.next_attempt_at))
             await session.commit()
-            await message.ack()
-            return
+            return None
+
+        active = await session.scalar(select(func.count()).select_from(Delivery).where(
+            Delivery.destination_id == destination.id, Delivery.status == "processing",
+        ))
+        if active >= destination.concurrency_limit:
+            raise AtCapacity
 
         lease_token = str(uuid4())
         delivery.status = "processing"
         delivery.lease_token = lease_token
-        delivery.lease_until = now + timedelta(seconds=LEASE_SECONDS)
+        delivery.lease_until = datetime.now(timezone.utc) + timedelta(seconds=LEASE_SECONDS)
         await session.commit()
         event = await session.get(Event, delivery.event_id)
-        attempt_number = delivery.attempt_count + 1
+        return delivery, destination, event
 
+
+async def deliver(message: aio_pika.abc.AbstractIncomingMessage) -> None:
+    # Return unexpected failures to the broker instead of leaking prefetch slots.
+    async with message.process(requeue=True, ignore_processed=True):
+        await process_delivery(message)
+
+
+async def process_delivery(message: aio_pika.abc.AbstractIncomingMessage) -> None:
+    payload = json.loads(message.body)
+    # Keep the bounded prefetch unacked while waiting. Each retry uses a
+    # fresh transaction so Pause takes effect and no connection is held.
+    delay = 0.1
+    while True:
+        try:
+            claim = await claim_delivery(payload)
+            break
+        except AtCapacity:
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 1.0)
+    if claim is None:
+        await message.ack()
+        return
+    delivery, destination, event = claim
+    attempt_number = delivery.attempt_count + 1
+    lease_token = delivery.lease_token
+    terminal_failure = False
     started = datetime.now(timezone.utc)
     response_code = None
     response_body = None
     error_code = None
     outcome = "failed"
     try:
-        async with httpx.AsyncClient(timeout=settings.request_timeout_seconds) as client:
+        # HTTPX timeouts alone apply per operation, not to the whole request.
+        timeout = min(settings.request_timeout_seconds, LEASE_SECONDS - 5)
+        async with asyncio.timeout(timeout), httpx.AsyncClient(timeout=timeout) as client:
             response = await client.post(
                 destination.endpoint_url,
                 json=event.payload,
@@ -82,7 +116,7 @@ async def deliver(message: aio_pika.abc.AbstractIncomingMessage) -> None:
         response_code = response.status_code
         response_body = response.text[:500]
         outcome = classify_http_status(response.status_code)
-    except httpx.TimeoutException:
+    except (TimeoutError, httpx.TimeoutException):
         error_code = "timeout"
         outcome = "retryable"
     except httpx.HTTPError as error:

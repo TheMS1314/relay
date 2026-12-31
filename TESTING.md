@@ -26,7 +26,10 @@ Use a fresh, isolated Compose project with the default ports available. Start on
 docker compose -p relay-pause up -d --build api
 curl -fsS --retry 15 --retry-connrefused --retry-delay 1 http://localhost:8000/health/ready
 docker compose -p relay-pause exec -T -e SIMULATOR_ORIGIN=http://api:8000 api python - < scripts/pause_smoke.py
+docker compose -p relay-pause exec -T -e SIMULATOR_ORIGIN=http://api:8000 api python - < scripts/lifecycle_smoke.py
 docker compose -p relay-pause down
 ```
 
 The script runs the publisher and worker functions directly against PostgreSQL and RabbitMQ to control when Pause occurs. It checks duplicate broker messages, a due retry, an unaffected receiver, repeated Resume, attempt history and a slow delivery already in progress.
+
+The lifecycle test submits 16 simultaneous copies of one event, checks that slow requests do not overlap at a concurrency limit of one, replays a paused retry, and simulates a publisher completing after losing its lease. Both scripts require an isolated database and broker.
